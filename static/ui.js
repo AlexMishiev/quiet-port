@@ -281,6 +281,13 @@ function renderPortInfo(){
   $("project-dir").textContent=current.project_dir??"";
   const p=current.ports??[], desired=current.desired_ports??p;
   const pending=JSON.stringify(p)!==JSON.stringify(desired)||desired.some(port=>(current.desired_bindings?.[port]??"127.0.0.1")!==(current.port_bindings?.[port]??"127.0.0.1"));
+  $("port-apply-command").hidden=!!current.standalone;
+  $("portable-command").hidden=!current.standalone_apply;
+  $("copy-port-command").hidden=!current.standalone_apply;
+  $("portable-command").value=current.standalone_apply??"";
+  $("port-command-hint").textContent=current.standalone
+    ?current.standalone_apply?"После сохранения выполни команду в PowerShell из любой папки:":"Команда недоступна: сначала сохрани настройки портов."
+    :"В каталоге проекта выполни:";
   $("port-apply-command").textContent=current.ports_configured
     ?"docker compose up -d --no-build":"docker compose -f compose.yaml -f .runtime/ports.compose.yaml up -d --no-build";
   $("port-info").textContent="Опубликовано сейчас: "+(p.join(", ")||"нет")+
@@ -322,6 +329,12 @@ $("portsbtn").onclick=()=>{
   draftBindings=Object.fromEntries(draftPorts.map(p=>[p,current.desired_bindings?.[p]??"127.0.0.1"]));
   $("portsform").reset();renderDraft();openDlg("portsdlg");
 };
+$("copy-port-command").onclick=()=>guard(async()=>{
+  await navigator.clipboard.writeText($("portable-command").value);
+  const button=$("copy-port-command");
+  button.textContent="Скопировано";
+  setTimeout(()=>{button.textContent="Копировать команду"},1800);
+},$("portsform"));
 $("port-add").onclick=()=>guard(async()=>addPort(),$("portsform"));
 for(const id of ["port-entry","port-bind"])$(id).addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();guard(async()=>addPort(),$("portsform"))}});
 submit("portsform",async()=>{

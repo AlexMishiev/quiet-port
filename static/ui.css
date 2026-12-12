@@ -96,6 +96,7 @@ textarea:focus-visible{outline:2px solid #155eeb;outline-offset:2px}
 .port-chips{display:flex;gap:6px;flex-wrap:wrap;max-height:130px;overflow:auto}
 .port-chip{white-space:nowrap;background:#e8f1ff;border:1px solid #c2d7f3;border-radius:20px;padding:5px 8px;color:#275080}
 .port-chip button{border:none;background:transparent;color:#254d80;padding:1px 4px}
+.port-command textarea{display:block;width:100%;margin:6px 0;font-family:monospace;overflow-wrap:anywhere;resize:vertical}.port-command textarea[hidden]{display:none}
 .port-command{border-radius:11px;padding:10px;background:#eaf3ff;font-size:.83rem}.port-command p{margin:4px 0}.port-command code{overflow-wrap:anywhere;font-size:.77rem}
 
 .select-menu[popover]{position:fixed;inset:auto;margin:0;min-width:0;overscroll-behavior:contain;border:1px solid #e3efff;background:#f4f8fffa;color:#173458}

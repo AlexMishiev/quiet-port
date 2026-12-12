@@ -12,6 +12,21 @@ sys.path.insert(0,"/app")
 from quiet_port.vpn import OpenVPN, normalize
 from quiet_port.main import validate_backup
 from quiet_port.ports import render
+from quiet_port.standalone import layout, powershell_command
+
+portable = layout([14543, 13389], {"14543": "192.0.2.10"})
+service = portable["services"]["gateway"]
+assert service["ports"] == ["127.0.0.1:18480:8080/tcp", "127.0.0.1:13389:13389/tcp",
+                             "127.0.0.1:13389:13389/udp", "192.0.2.10:14543:14543/tcp", "192.0.2.10:14543:14543/udp"]
+assert service["volumes"] == ["vault:/data"] and "build" not in service
+assert json.loads(powershell_command([14543, 13389], {"14543": "192.0.2.10"}).split("' | docker compose", 1)[0][1:]) == portable
+for invalid in ("192.0.2.0/24", "127.0.0.1' | command"):
+    try:
+        powershell_command([14543], {"14543": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Invalid standalone binding accepted")
 
 assert 'ports: !override' in render([14443])
 assert '"127.0.0.1:14443:14443/udp"' in render([14443])

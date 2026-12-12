@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from .backup import MAX_BASE64, export_zip, read_zip
 
 from . import ports as port_config
+from .standalone import powershell_command
 from .udp import open_udp
 from .vault import Vault
 from .vpn import OpenVPN, normalize, quoted
@@ -31,6 +32,7 @@ WEB_PORT = int(os.getenv("QUIET_PORT_ADMIN_PORT", "18480"))
 PORTS = port_config.active_ports()
 ACTIVE_BINDINGS = port_config.active_bindings(PORTS)
 PORT_SETTINGS = Path(os.getenv("QUIET_PORT_PORT_SETTINGS", "/port-settings"))
+STANDALONE = os.getenv("QUIET_PORT_STANDALONE") == "1"
 STATIC = Path(__file__).resolve().parents[1] / "static"
 vault = Vault(Path(os.getenv("QUIET_PORT_DATA", "/data")) / "vault.enc")
 mutex = asyncio.Lock()
@@ -294,7 +296,9 @@ def snapshot(request):
           "ports":list(PORTS),"desired_ports":list(desired),"port_settings_error":settings_error,
           "port_bindings":ACTIVE_BINDINGS,"desired_bindings":desired_bindings,
           "ports_configured":os.getenv("QUIET_PORT_ACTIVE_PORTS") is not None,
-          "project_dir":os.getenv("QUIET_PORT_PROJECT_DIR") or None,
+          "project_dir":None if STANDALONE else os.getenv("QUIET_PORT_PROJECT_DIR") or None,
+          "standalone":STANDALONE,
+          "standalone_apply":powershell_command(desired, desired_bindings) if STANDALONE and not settings_error else None,
           "profiles":[{"id":k,"name":p["name"]} for k,p in vault.data["profiles"].items()],
           "rules":[{**r,"protocol":rule_key(r)[0]} for r in vault.data["rules"].values()]})
     return base
