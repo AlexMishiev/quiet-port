@@ -46,3 +46,26 @@ textarea:focus-visible{outline:2px solid #155eeb;outline-offset:2px}
 .upload-selection{display:block;padding:4px 4px 0;overflow-wrap:anywhere}
 @media(max-width:735px){.list{max-height:min(330px,43dvh)}}
 @media(prefers-reduced-motion:reduce){.help-panel>strong,.help-panel>p{display:block}}
+
+@media (min-height:600px){
+  body{display:flow-root}
+  main:has(#workspace:not([hidden])){height:calc(100dvh - 24px);margin:12px auto;display:flex;flex-direction:column}
+  main:has(#workspace:not([hidden]))>.shell,
+  main:has(#workspace:not([hidden]))>.intro{flex-shrink:0}
+  .workspace{flex:1;min-height:0;align-items:stretch;grid-template-rows:minmax(0,1fr)}
+  .workspace>.card{display:flex;flex-direction:column;min-height:0;min-width:0}
+  .workspace .card-head,.workspace .status,.workspace>.card>p{flex-shrink:0}
+  .workspace .list{flex:0 1 auto;min-height:0;max-height:366px}
+}
+@media (max-width:735px) and (min-height:600px){
+  .workspace{grid-template-rows:repeat(2,minmax(0,1fr));gap:12px}
+  .workspace>.card{padding:12px 15px}
+  .workspace .status{margin:5px 0 0}
+  .workspace .list{margin-top:7px}
+}
+
+@media (min-height:600px){
+  main:has(#workspace:not([hidden]))>.intro{padding:13px 0 9px}
+  main:has(#workspace:not([hidden]))>.intro h1{font-size:clamp(1.85rem,4vw,3rem);line-height:1.05;margin:3px 0}
+  main:has(#workspace:not([hidden]))>.intro p{margin:2px 0 0;font-size:.88rem}
+}
