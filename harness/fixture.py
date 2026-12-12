@@ -1,6 +1,8 @@
 import os
 import pathlib
 import subprocess
+import socketserver
+import threading
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,4 +74,11 @@ class Echo(BaseHTTPRequestHandler):
         self.wfile.write(body)
     def log_message(self,*_):pass
 
+class DatagramEcho(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        sock.sendto(b"udp-echo:"+data, self.client_address)
+
+udp = socketserver.UDPServer(("0.0.0.0",9091), DatagramEcho)
+threading.Thread(target=udp.serve_forever, daemon=True).start()
 ThreadingHTTPServer(("0.0.0.0",9090),Echo).serve_forever()

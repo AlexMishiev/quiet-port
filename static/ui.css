@@ -69,3 +69,18 @@ textarea:focus-visible{outline:2px solid #155eeb;outline-offset:2px}
   main:has(#workspace:not([hidden]))>.intro h1{font-size:clamp(1.85rem,4vw,3rem);line-height:1.05;margin:3px 0}
   main:has(#workspace:not([hidden]))>.intro p{margin:2px 0 0;font-size:.88rem}
 }
+
+.status[data-state="online"]{background:#dcf7e8;border:1px solid #9bd7b1;color:#16643b}
+.status[data-state="otp"],.status[data-state="auth_failed"],.status[data-state="unsupported"]{background:#fff0c8;border:1px solid #e4bb63;color:#71480c}
+.status[data-state="error"]{background:#fce3df;border:1px solid #eab0a7;color:#812e23}
+.list .row{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;padding:10px 11px}
+.list .row .actions{flex-wrap:nowrap;align-items:center}
+.list .row small{white-space:normal;overflow-wrap:anywhere}
+.help-panel{max-height:min(465px,65dvh);overflow:auto}
+.help-copy{padding:8px 4px 3px}
+.help-copy strong{font-size:.95rem}
+.help-copy ol{margin:5px 0;padding-left:19px;color:var(--muted)}
+.help-copy li{margin:4px 0}
+.help-copy p{margin:7px 0 2px}
+@media (min-height:600px){.workspace .list{flex:1 1 auto;min-height:0;max-height:none}}
+@media (max-width:440px){.list .row{grid-template-columns:minmax(0,1fr)}.list .row .actions{justify-content:start}}

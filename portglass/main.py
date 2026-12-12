@@ -12,6 +12,7 @@ import time
 from datetime import date
 import uuid
 import unicodedata
+from typing import Literal
 
 from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .backup import MAX_BASE64, export_zip, read_zip
 
+from .udp import open_udp
 from .vault import Vault
 from .vpn import OpenVPN, normalize, quoted
 
@@ -33,7 +35,26 @@ next_attempt = 0
 relays = {}
 peers = {}
 vpn_peers = set()
-vpn = OpenVPN(on_change=lambda: [t.cancel() for t in list(vpn_peers)] if vpn.state != "online" else None)
+
+
+def vpn_changed():
+    if vpn.state != "online":
+        for task in list(vpn_peers):
+            task.cancel()
+        for (protocol, _), (server, rule) in list(relays.items()):
+            if protocol == "udp" and rule["route"] != "direct":
+                server.flush()
+
+
+vpn = OpenVPN(on_change=vpn_changed)
+
+
+def rule_key(rule):
+    return rule.get("protocol", "tcp"), rule["port"]
+
+
+def route_available(rule):
+    return rule["route"] == "direct" or vpn.profile == rule["route"] and vpn.state == "online"
 
 
 def clean_label(value):
@@ -82,6 +103,7 @@ class Rule(Input):
     target_port: int = Field(ge=1,le=65535)
     route: str = Field(max_length=36)
     enabled: bool = True
+    protocol: Literal["tcp", "udp"] = "tcp"
 
     validate_label = field_validator("label")(clean_label)
 
@@ -142,20 +164,29 @@ async def relay(reader, writer, rule):
 
 
 async def apply_rules():
-    wanted={r["port"]:r for r in (vault.data or {}).get("rules",{}).values() if r["enabled"]}
-    for port,(srv,rule) in list(relays.items()):
-        if wanted.get(port)!=rule:
+    wanted={rule_key(r):r for r in (vault.data or {}).get("rules",{}).values() if r["enabled"]}
+    udp_closed=False
+    for key,(srv,rule) in list(relays.items()):
+        if wanted.get(key)!=rule:
             srv.close()
-            await srv.wait_closed()
-            relays.pop(port)
-            for task, p in list(peers.items()):
-                if p==port: task.cancel()
-    for port, rule in wanted.items():
-        if port not in relays:
-            async def handler(r,w,rule=rule):
-                await relay(r,w,rule)
-            srv=await asyncio.start_server(handler,"0.0.0.0",port,limit=65536)
-            relays[port]=(srv,rule)
+            relays.pop(key)
+            if key[0]=="tcp":
+                await srv.wait_closed()
+                for task, p in list(peers.items()):
+                    if p==key[1]: task.cancel()
+            else:
+                udp_closed=True
+    if udp_closed:
+        await asyncio.sleep(0)
+    for key, rule in wanted.items():
+        if key not in relays:
+            if key[0]=="udp":
+                srv=await open_udp(rule,lambda r=rule:route_available(r))
+            else:
+                async def handler(r,w,rule=rule):
+                    await relay(r,w,rule)
+                srv=await asyncio.start_server(handler,"0.0.0.0",key[1],limit=65536)
+            relays[key]=(srv,rule)
 
 
 @asynccontextmanager
@@ -230,7 +261,7 @@ async def status(request: Request):
         base.update({"vpn":{"state":vpn.state,"profile":vpn.profile},
           "ports":list(PORTS),
           "profiles":[{"id":k,"name":p["name"]} for k,p in vault.data["profiles"].items()],
-          "rules":list(vault.data["rules"].values())})
+          "rules":[{**r,"protocol":rule_key(r)[0]} for r in vault.data["rules"].values()]})
     return base
 
 
@@ -262,7 +293,7 @@ def validate_backup(data):
     if not isinstance(data, dict) or set(data) != {"profiles", "rules"}:
         raise ValueError()
     profiles, rules = data["profiles"], data["rules"]
-    if not isinstance(profiles, dict) or not isinstance(rules, dict) or len(rules) > len(PORTS):
+    if not isinstance(profiles, dict) or not isinstance(rules, dict) or len(rules) > 2*len(PORTS):
         raise ValueError()
     used = set()
     for key, raw in profiles.items():
@@ -278,12 +309,13 @@ def validate_backup(data):
         if str(uuid.UUID(key)) != key:
             raise ValueError()
         rule = Rule.model_validate({k: v for k, v in raw.items() if k != 'id'})
-        if raw != {"id":key, **rule.model_dump()}:
+        if {"protocol":"tcp", **raw} != {"id":key, **rule.model_dump()}:
             raise ValueError()
-        if rule.port in used or rule.route != "direct" and rule.route not in profiles:
+        pair=(rule.protocol,rule.port)
+        if pair in used or rule.route != "direct" and rule.route not in profiles:
             raise ValueError()
         target_ipv4(rule.target)
-        used.add(rule.port)
+        used.add(pair)
 
 
 @app.post("/api/export")
@@ -431,8 +463,8 @@ async def save_rule(request: Request,key: str,rule: Rule,new: bool):
         old=rules.get(key)
         if not (new and old is None or not new and old is not None):
             raise HTTPException(404)
-        if any(k!=key and r["port"]==rule.port for k,r in rules.items()):
-            raise HTTPException(409,"Этот локальный порт уже занят правилом")
+        if any(k!=key and rule_key(r)==(rule.protocol,rule.port) for k,r in rules.items()):
+            raise HTTPException(409,"Этот локальный порт уже занят для выбранного протокола")
         rules[key]={"id":key,**rule.model_dump()}
         try:
             await apply_rules()

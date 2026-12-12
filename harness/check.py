@@ -10,6 +10,14 @@ from pathlib import Path
 
 sys.path.insert(0,"/app")
 from portglass.vpn import OpenVPN, normalize
+from portglass.main import validate_backup
+
+legacy_id="00000000-0000-0000-0000-000000000005"
+validate_backup({"profiles":{},"rules":{legacy_id:{
+    "id":legacy_id,"label":"Legacy TCP","port":13380,"target":"192.0.2.8",
+    "target_port":80,"route":"direct","enabled":True,
+}}})
+print("PASS: backward compatibility with rules lacking a protocol")
 
 from cryptography.exceptions import InvalidTag
 from portglass.vault import Vault
@@ -125,25 +133,53 @@ api("/api/rules/00000000-0000-0000-0000-000000000001?new=true",{**direct,"port":
 assert urlopen("http://gateway:13380/",timeout=4).read().decode()==f"fixture via {ip}"
 print("PASS: admin, origin check, profile validation, direct TCP, duplicate port")
 
+def udp_check(port,payload,server="gateway",receive=True):
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+        sock.settimeout(1 if receive else .3)
+        sock.sendto(payload,(server,port))
+        if receive:
+            assert sock.recv(4096)==b"udp-echo:"+payload
+        else:
+            try:sock.recv(4096)
+            except (TimeoutError,ConnectionRefusedError):pass
+            else:raise AssertionError("a disconnected/disabled UDP rule replied")
+
+udp_direct={**direct,"label":"UDP direct","protocol":"udp","target_port":9091}
+udp_id=api("/api/rules",udp_direct)["id"]
+api("/api/rules",udp_direct,409)
+udp_check(13380,b"direct-1")
+api("/api/rules/"+udp_id,{**udp_direct,"enabled":False})
+udp_check(13380,b"disabled",receive=False)
+api("/api/rules/"+udp_id,udp_direct)
+udp_check(13380,b"direct-2")
+assert urlopen("http://gateway:13380/",timeout=4).read()
+print("PASS: TCP and UDP share a port; UDP disable and rebind work")
+
 for i,key in enumerate(vpn_ids):
     port=13381+i
-    api("/api/rules",{"label":"inside tunnel","port":port,"target":f"10.212.{240+i}.1","target_port":9090,"route":key,"enabled":True})
+    tunnel={"label":"inside tunnel","port":port,"target":f"10.212.{240+i}.1","target_port":9090,"route":key,"enabled":True}
+    api("/api/rules",tunnel)
+    api("/api/rules",{**tunnel,"protocol":"udp","target_port":9091})
+    udp_check(port,b"before VPN",receive=False)
     api("/api/profiles/"+key+"/connect",{})
     if i:
         wait(lambda:state("otp"),"static challenge not presented")
         api("/api/vpn/otp",{"code":"123456"})
     wait(lambda:state("online"),"VPN did not come up")
     assert urlopen(f"http://gateway:{port}/",timeout=5).read().decode()==f"fixture via 10.212.{240+i}.1"
+    udp_check(port,b"through tunnel")
     if i:
         # The old rule must not work through this different tunnel.
         try:urlopen("http://gateway:13381/",timeout=3).read()
         except (OSError,http.client.HTTPException):pass
         else:raise AssertionError("rule crossed profiles")
     api("/api/vpn/disconnect",{})
+    udp_check(port,b"after VPN",receive=False)
+    udp_check(13380,b"direct survives")
     try:urlopen(f"http://gateway:{port}/",timeout=3).read()
     except (OSError,http.client.HTTPException):pass
     else:raise AssertionError("VPN rule did not fail closed")
-    print("PASS: real OpenVPN with "+("six-digit challenge" if i else "user/password only")+", tunneled TCP and disconnect")
+    print("PASS: real OpenVPN with "+("six-digit challenge" if i else "user/password only")+", tunneled TCP/UDP and disconnect")
 
 api("/api/lock",{})
 assert request("/api/status")[1]["unlocked"] is False
@@ -177,7 +213,9 @@ time.sleep(2.1)
 assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==200
 new=request("/api/status",service="restored")[1]
 assert {p["name"] for p in new["profiles"]}=={"plain","mfa"}
-assert len(new["rules"])==3 and new["vpn"]["state"]=="offline"
+assert len(new["rules"])==6 and new["vpn"]["state"]=="offline"
+assert sum(x["protocol"]=="udp" for x in new["rules"])==3
+udp_check(13380,b"restored UDP","restored")
 assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==409
 assert urlopen("http://restored:13380/",timeout=4).read()
 for gif in ("help-vpn.gif","help-ports.gif"):
