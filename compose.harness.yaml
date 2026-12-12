@@ -21,7 +21,7 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
     devices: [/dev/net/tun:/dev/net/tun]
-    tmpfs: [/tmp:mode=0700,size=8m]
+    tmpfs: ["/tmp:mode=0700,size=8m"]
   check:
     <<: *common
     command: [python, /harness/check.py]
