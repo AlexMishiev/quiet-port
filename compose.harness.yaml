@@ -15,6 +15,14 @@ services:
     tmpfs:
       - /test-data:mode=0700,size=8m
       - /run/portglass:mode=0700,size=8m
+  restored:
+    <<: *common
+    environment:
+      PORTGLASS_DATA: /test-data
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    tmpfs:
+      - /test-data:mode=0700,size=8m
   fixture:
     <<: *common
     command: [python, /harness/fixture.py]
@@ -25,7 +33,7 @@ services:
   check:
     <<: *common
     command: [python, /harness/check.py]
-    depends_on: [gateway, fixture]
+    depends_on: [gateway, restored, fixture]
 networks:
   lab:
     internal: true

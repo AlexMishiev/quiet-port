@@ -54,9 +54,9 @@ print("PASS: ordinary and dynamic challenge management transcripts")
 host="127.0.0.1:18480"
 cookie=None
 
-def request(path,body=None,origin=True):
+def request(path,body=None,origin=True,service='gateway'):
     global cookie
-    c=http.client.HTTPConnection("gateway",8080,timeout=5)
+    c=http.client.HTTPConnection(service,8080,timeout=5)
     headers={"Host":host}
     if cookie:headers["Cookie"]=cookie
     if body is not None:
@@ -146,3 +146,32 @@ api("/api/unlock",{"password":"fixture-master-2026"})
 assert len(request("/api/status")[1]["profiles"])==2
 assert urlopen("http://gateway:13380/",timeout=4).read()
 print("PASS: lock closes listeners; encrypted state restores on unlock")
+
+time.sleep(2.1)
+api("/api/export",{"password":"wrong-master-key"},401)
+time.sleep(2.1)
+status, encrypted=request("/api/export",{"password":"fixture-master-2026"})
+assert status==200 and encrypted[:4]==b"PK\x03\x04"
+assert b"fixture-password" not in encrypted
+from io import BytesIO
+import pyzipper
+with pyzipper.AESZipFile(BytesIO(encrypted)) as z:
+    entry=z.infolist()[0]
+    assert entry.flag_bits&1 and entry.wz_aes_strength==3
+    try:z.read(entry)
+    except RuntimeError:pass
+    else:raise AssertionError("ZIP readable without password")
+payload=base64.b64encode(encrypted).decode()
+assert request("/api/import",{"password":"wrong-master-key","archive":payload},service="restored")[0]==400
+assert request("/api/status",service="restored")[1]["initialized"] is False
+time.sleep(2.1)
+assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==200
+new=request("/api/status",service="restored")[1]
+assert {p["name"] for p in new["profiles"]}=={"plain","mfa"}
+assert len(new["rules"])==3 and new["vpn"]["state"]=="offline"
+assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==409
+assert urlopen("http://restored:13380/",timeout=4).read()
+for gif in ("help-vpn.gif","help-ports.gif"):
+    status,img=request("/assets/"+gif,service="restored")
+    assert status==200 and img.startswith(b"GIF89a") and b"NETSCAPE2.0" in img
+print("PASS: AES-256 ZIP, wrong password rejected, clean restore, profiles and rules restored, GIF assets")

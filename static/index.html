@@ -10,23 +10,23 @@
 <body>
 <div class="aurora" aria-hidden="true"></div>
 <main>
-<header class="shell"><div class="brand"><span class="mark" aria-hidden="true">◈</span><div><strong>Тихий порт</strong><small>Локальный сетевой шлюз</small></div></div><span class="network"><i></i> Только этот ПК</span><button class="quiet lock" type="button" id="lock" hidden>Заблокировать</button></header>
-<section class="intro"><span class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</span><h1>Подключения</h1><p>Профили VPN и проброс портов. Всё работает внутри Docker.</p></section>
+<header class="shell"><div class="brand"><span class="mark" aria-hidden="true">◈</span><div><strong>Тихий порт</strong><small>Локальный сетевой шлюз</small></div></div><button class="quiet" type="button" id="exportbtn" hidden>Экспорт данных</button><button class="quiet lock" type="button" id="lock" hidden>Заблокировать</button></header>
+<section class="intro"><span class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</span><h1>Подключения</h1><p>Профили VPN и проброс портов.</p></section>
 <div role="status" aria-live="polite" id="notice" hidden></div>
 <section class="card glass unlock" id="locked" hidden>
 <span class="tile" aria-hidden="true">⌾</span><h2 id="locktitle">Хранилище</h2><p id="locktext">Загрузка…</p>
 <form id="unlock"><label>Мастер-пароль<input autofocus required maxlength="256" type="password" name="password" autocomplete="current-password"></label><button class="primary" id="unlockbtn">Разблокировать</button></form>
+<button class="quiet restore" type="button" id="restorebtn" hidden>Импортировать из архива</button>
 </section>
 <div class="workspace" id="workspace" hidden>
-<section class="card glass"><div class="card-head"><div><span class="eyebrow">СЕТЬ</span><h2>Подключения VPN</h2></div><button class="quiet" type="button" id="addprofile">＋ Профиль</button></div><div class="status" id="vpnstatus" aria-live="polite"></div><div class="list" id="profiles"></div></section>
-<section class="card glass"><div class="card-head"><div><span class="eyebrow">TCP-ПРОБРОС</span><h2>Локальные порты</h2></div><button class="quiet" type="button" id="addrule">＋ Правило</button></div><p>Диапазон <code>13380–13389</code>. Правила VPN не переходят на прямой маршрут.</p><div class="list" id="rules"></div></section>
+<section class="card glass"><div class="card-head"><div><span class="eyebrow">СЕТЬ</span><h2>Подключения VPN</h2></div><div class="head-actions"><button class="quiet" type="button" id="addprofile">＋ Профиль</button><div class="help-anchor"><button class="help-icon" type="button" aria-label="Как пользоваться профилями VPN" aria-expanded="false" aria-controls="help-vpn">?</button><div class="help-panel" role="tooltip" id="help-vpn"><img width="360" height="128" src="/assets/help-vpn.gif" alt=""><strong>Подключение VPN</strong><p>Добавь профиль OpenVPN и нажми «Подключить». Если сервер запросит код, откроется форма. Активен один VPN; вход через внешний браузер не поддерживается.</p></div></div></div></div><div class="status" id="vpnstatus" aria-live="polite"></div><div class="list" id="profiles"></div></section>
+<section class="card glass"><div class="card-head"><div><span class="eyebrow">TCP-ПРОБРОС</span><h2>Локальные порты</h2></div><div class="head-actions"><button class="quiet" type="button" id="addrule">＋ Правило</button><div class="help-anchor"><button class="help-icon" type="button" aria-label="Как пользоваться пробросом портов" aria-expanded="false" aria-controls="help-ports">?</button><div class="help-panel" role="tooltip" id="help-ports"><img width="360" height="128" src="/assets/help-ports.gif" alt=""><strong>Локальный TCP-проброс</strong><p>Выбери порт 13380–13389, адрес назначения и маршрут. Например, RDP → порт 3389. UDP не поддерживается. При обрыве VPN его правила останавливаются.</p></div></div></div></div><p>Диапазон <code>13380–13389</code>. Правила VPN не переходят на прямой маршрут.</p><div class="list" id="rules"></div></section>
 </div>
-<footer>ТИХИЙ ПОРТ <span>·</span> VPN, ключи и правила хранятся в Docker <span>·</span> <code>127.0.0.1</code></footer>
 </main>
 <dialog id="profiledlg"><form id="profileform">
 <div class="dialog-head"><h2>Добавить VPN</h2><button class="quiet close" type="button" aria-label="Закрыть">×</button></div>
 <label>Название<input required name="name" maxlength="80" placeholder="Мой рабочий VPN"></label>
-<label>Профиль OpenVPN<input required type="file" accept=".ovpn" name="file"></label>
+<div class="profile-source" id="profile-source"><div class="source-head"><span>Профиль OpenVPN</span><label class="quiet file-label" for="ovpn-file">Выбрать .ovpn</label><input class="visually-hidden" type="file" accept=".ovpn" id="ovpn-file" name="file"></div><small id="ovpn-name">Перетащи файл сюда или вставь текст через Ctrl+V</small><label class="visually-hidden" for="ovpn-text">Текст профиля OpenVPN</label><textarea id="ovpn-text" name="config" rows="3" required maxlength="196608" spellcheck="false" autocomplete="off" placeholder="Вставь содержимое профиля .ovpn"></textarea></div>
 <label>Логин<input required name="username" maxlength="256" autocomplete="off"></label>
 <label>Пароль<input required type="password" name="password" maxlength="256" autocomplete="off"></label>
 <p class="help">Вводишь один раз. Если VPN попросит код, появится отдельное окно.</p>
@@ -40,7 +40,18 @@
 <label class="check"><input name="enabled" type="checkbox" checked> Включить правило</label>
 <button class="primary">Сохранить правило</button></form></dialog>
 <dialog id="otpdlg"><form id="otpform"><div class="dialog-head"><h2>Одноразовый код</h2><button class="quiet close" type="button" aria-label="Закрыть">×</button></div>
-<p>OpenVPN запросил код. Он не сохраняется.</p><label>Шесть цифр<input required pattern="[0-9]{6}" maxlength="6" inputmode="numeric" autocomplete="one-time-code" name="code"></label>
+<p>Введи шесть цифр или вставь код целиком через Ctrl+V.</p><div class="otp-grid" id="otp-grid" role="group" aria-label="Шесть цифр одноразового кода"><input required pattern="[0-9]" inputmode="numeric" autocomplete="one-time-code" aria-label="Цифра 1"><input required pattern="[0-9]" inputmode="numeric" autocomplete="off" aria-label="Цифра 2"><input required pattern="[0-9]" inputmode="numeric" autocomplete="off" aria-label="Цифра 3"><span aria-hidden="true">–</span><input required pattern="[0-9]" inputmode="numeric" autocomplete="off" aria-label="Цифра 4"><input required pattern="[0-9]" inputmode="numeric" autocomplete="off" aria-label="Цифра 5"><input required pattern="[0-9]" inputmode="numeric" autocomplete="off" aria-label="Цифра 6"></div>
 <button class="primary">Подтвердить</button></form></dialog>
+<dialog id="exportdlg"><form id="exportform">
+<div class="dialog-head"><h2>Экспорт данных</h2><button class="quiet close" type="button" aria-label="Закрыть">×</button></div>
+<p>В ZIP попадут профили VPN, учётные данные и правила. Архив будет защищён текущим мастер-паролем.</p>
+<label>Мастер-пароль<input required type="password" maxlength="256" name="password" autocomplete="current-password"></label>
+<button class="primary">Скачать ZIP</button></form></dialog>
+<dialog id="restoredlg"><form id="restoreform">
+<div class="dialog-head"><h2>Импорт из архива</h2><button class="quiet close" type="button" aria-label="Закрыть">×</button></div>
+<p>Выбери резервную копию «Тихого порта». Пароль от архива станет мастер-паролем восстановленного хранилища.</p>
+<label>Защищённый ZIP<input required type="file" accept=".zip,application/zip" name="archive"></label>
+<label>Мастер-пароль архива<input required type="password" maxlength="256" name="password" autocomplete="current-password"></label>
+<button class="primary">Восстановить</button></form></dialog>
 </body>
 </html>

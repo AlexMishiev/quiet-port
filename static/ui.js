@@ -27,7 +27,9 @@ async function refresh(){
   try{
     current=await fetchJson("/api/status");
     $("locked").hidden=current.unlocked;$("workspace").hidden=!current.unlocked;$("lock").hidden=!current.unlocked;
-    if(!current.unlocked){for(const d of document.querySelectorAll("dialog[open]"))d.close();
+    $("exportbtn").hidden=!current.unlocked;
+    $("restorebtn").hidden=current.unlocked||current.initialized;
+    if(!current.unlocked){for(const d of document.querySelectorAll("dialog[open]"))if(d.id!=="restoredlg"||current.initialized)d.close();
       $("locktitle").textContent=current.initialized?"Разблокировать шлюз":"Создать хранилище";
       $("locktext").textContent=current.initialized?"Мастер-пароль нужен один раз после запуска или блокировки.":"Придумай мастер-пароль (от 12 символов). Он защищает профили и пароли VPN.";
       $("unlockbtn").textContent=current.initialized?"Разблокировать":"Создать";return;
@@ -53,10 +55,105 @@ async function refresh(){
 }
 function submit(id,fn){const f=$(id);f.onsubmit=e=>{e.preventDefault();const b=f.querySelector(".primary");b.disabled=true;guard(()=>fn(f),f).finally(()=>b.disabled=false)}}
 submit("unlock",async f=>{await fetchJson("/api/unlock",{password:f.elements.password.value,create:!current.initialized});f.reset();await refresh()});
-submit("profileform",async f=>{const file=f.elements.file.files[0];if(!file||file.size>196608)throw Error("Выбери .ovpn до 192 КБ");await fetchJson("/api/profiles",{name:f.elements.name.value.trim(),username:f.elements.username.value,password:f.elements.password.value,config:await file.text()});f.reset();$("profiledlg").close();await refresh()});
+submit("profileform",async f=>{
+  const config=f.elements.config.value.trim();
+  if(!config||new TextEncoder().encode(config).length>196608)throw Error("Вставь профиль или выбери .ovpn до 192 КБ");
+  await fetchJson("/api/profiles",{name:f.elements.name.value.trim(),username:f.elements.username.value,password:f.elements.password.value,config});
+  resetProfile();$("profiledlg").close();await refresh();
+});
 submit("ruleform",async f=>{const e=f.elements;await fetchJson("/api/rules"+(editing?"/"+editing:""),{label:e.label.value.trim(),route:e.route.value,port:Number(e.port.value),target:e.target.value.trim(),target_port:Number(e.target_port.value),enabled:e.enabled.checked});$("ruledlg").close();await refresh()});
-submit("otpform",async f=>{const code=f.elements.code.value;f.reset();await fetchJson("/api/vpn/otp",{code});$("otpdlg").close();await refresh()});
-$("lock").onclick=()=>guard(action("/api/lock"));$("addprofile").onclick=()=>{$("profileform").reset();openDlg("profiledlg")};$("addrule").onclick=()=>showRule(null);
+submit("otpform",async f=>{const code=otpInputs.map(x=>x.value).join("");f.reset();await fetchJson("/api/vpn/otp",{code});$("otpdlg").close();await refresh()});
+$("lock").onclick=()=>guard(action("/api/lock"));$("addprofile").onclick=()=>{resetProfile();openDlg("profiledlg")};$("addrule").onclick=()=>showRule(null);
 for(const b of document.querySelectorAll(".close"))b.onclick=()=>{const d=b.closest("dialog");d.querySelector("form").reset();d.close()};
 for(const d of document.querySelectorAll("dialog"))d.addEventListener("close",()=>d.querySelector("form").reset());
+const defaultFileHint="Перетащи файл сюда или вставь текст через Ctrl+V";
+function resetProfile(){
+  $("profileform").reset();
+  $("ovpn-name").textContent=defaultFileHint;
+}
+async function fillProfile(file){
+  if(!file.name.toLowerCase().endsWith(".ovpn")||file.size>196608)throw Error("Выбери .ovpn до 192 КБ");
+  $("ovpn-text").value=await file.text();
+  $("ovpn-name").textContent=file.name;
+  $("ovpn-text").setCustomValidity("");
+}
+$("ovpn-file").onchange=e=>{const file=e.target.files[0];if(file)guard(()=>fillProfile(file),$("profileform"))};
+$("ovpn-text").oninput=()=>{$("ovpn-name").textContent="Текст профиля";$("ovpn-text").setCustomValidity("")};
+$("profiledlg").addEventListener("paste",e=>{
+  const t=e.target;
+  if(t.matches("input:not([type=file]), textarea:not(#ovpn-text)"))return;
+  const files=e.clipboardData?.files, value=e.clipboardData?.getData("text/plain");
+  if(files?.length){
+    e.preventDefault();guard(()=>fillProfile(files[0]),$("profileform"));
+  }else if(value&&t!==$("ovpn-text")){
+    e.preventDefault();
+    $("ovpn-text").value=value;$("ovpn-text").dispatchEvent(new Event("input"));
+    $("ovpn-text").focus();
+  }
+});
+for(const type of ["dragenter","dragover","dragleave","drop"]){
+  $("profile-source").addEventListener(type,e=>{
+    e.preventDefault();
+    $("profile-source").classList.toggle("drag",type==="dragenter"||type==="dragover");
+    if(type==="drop"&&e.dataTransfer?.files?.length)guard(()=>fillProfile(e.dataTransfer.files[0]),$("profileform"));
+  });
+}
+const otpInputs=Array.from($("otp-grid").querySelectorAll("input"));
+function fillOtp(text,index){
+  const digits=text.replace(/[^0-9]/g,"");
+  if(!digits){otpInputs[index].value="";return}
+  const all=digits.length>=6, begin=all?0:index, subset=digits.slice(0,6-begin);
+  for(let i=0;i<subset.length;i++)otpInputs[begin+i].value=subset[i];
+  const next=otpInputs[Math.min(begin+subset.length,5)];next.focus();next.select();
+}
+otpInputs.forEach((input,i)=>{
+  input.addEventListener("focus",()=>input.select());
+  input.addEventListener("input",()=>fillOtp(input.value,i));
+  input.addEventListener("paste",e=>{e.preventDefault();fillOtp(e.clipboardData.getData("text/plain"),i)});
+  input.addEventListener("keydown",e=>{
+    const n=e.key==="ArrowLeft"||e.key==="Backspace"&&!input.value?i-1:e.key==="ArrowRight"?i+1:i;
+    if(n!==i&&otpInputs[n]){
+      e.preventDefault();
+      if(e.key==="Backspace")otpInputs[n].value="";
+      otpInputs[n].focus();
+    }
+  });
+});
+$("exportbtn").onclick=()=>openDlg("exportdlg");
+$("restorebtn").onclick=()=>openDlg("restoredlg");
+submit("exportform",async f=>{
+  const r=await fetch("/api/export",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:f.elements.password.value})});
+  if(!r.ok)throw Error((await r.json()).detail??"Экспорт не выполнен");
+  const url=URL.createObjectURL(await r.blob()), a=el("a");
+  a.href=url;a.download=r.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1]??"quiet-port-backup.zip";
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  $("exportdlg").close();
+});
+function asBase64(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result).split(",",2)[1]);
+    reader.onerror=()=>reject(Error("Не удалось прочитать ZIP"));
+    reader.readAsDataURL(file);
+  });
+}
+submit("restoreform",async f=>{
+  const archive=f.elements.archive.files[0];
+  if(!archive||archive.size>6*1024*1024+4096)throw Error("Выбери ZIP «Тихого порта» до 6 МБ");
+  await fetchJson("/api/import",{archive:await asBase64(archive),password:f.elements.password.value});
+  $("restoredlg").close();await refresh();
+});
+for(const b of document.querySelectorAll(".help-icon")){
+  const anchor=b.closest(".help-anchor");
+  b.onclick=()=>{
+    const open=!anchor.classList.contains("open");
+    anchor.classList.toggle("open",open);anchor.classList.toggle("closed",!open);
+    b.setAttribute("aria-expanded",String(open));
+  };
+  b.addEventListener("keydown",e=>{
+    if(e.key==="Escape"){anchor.classList.remove("open");anchor.classList.add("closed");b.setAttribute("aria-expanded","false")}
+  });
+  anchor.addEventListener("mouseleave",()=>{if(!anchor.classList.contains("open"))anchor.classList.remove("closed")});
+  b.addEventListener("blur",()=>{anchor.classList.remove("open","closed");b.setAttribute("aria-expanded","false")});
+}
 refresh().catch(e=>msg(e.message));setInterval(()=>{if(!document.hidden)refresh().catch(()=>{})},1500);

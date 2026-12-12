@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 from contextlib import asynccontextmanager, suppress
 import ipaddress
 import os
@@ -7,17 +9,20 @@ import re
 import secrets
 import socket
 import time
+from datetime import date
 import uuid
 
 from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+from .backup import MAX_BASE64, export_zip, read_zip
 
 from .vault import Vault
 from .vpn import OpenVPN, normalize, quoted
 
-WEB_PORT = 18480
+WEB_PORT = int(os.getenv("PORTGLASS_ADMIN_PORT", "18480"))
 PORTS = range(13380, 13390)
 STATIC = Path(__file__).resolve().parents[1] / "static"
 vault = Vault(Path(os.getenv("PORTGLASS_DATA", "/data")) / "vault.enc")
@@ -33,6 +38,11 @@ vpn = OpenVPN(on_change=lambda: [t.cancel() for t in list(vpn_peers)] if vpn.sta
 class Secret(BaseModel):
     password: str = Field(min_length=1,max_length=256)
     create: bool = False
+
+
+class ImportRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+    archive: str = Field(min_length=1, max_length=MAX_BASE64)
 
 
 class Profile(BaseModel):
@@ -138,7 +148,8 @@ async def local_only(request: Request, call_next):
         if request.headers.get("origin") != "http://"+host:
             return JSONResponse({"detail":"Недопустимый источник запроса"},403)
         length=request.headers.get("content-length","")
-        if not length.isascii() or not length.isdigit() or len(length)>6 or int(length)>260000:
+        limit = MAX_BASE64 + 4096 if request.url.path == "/api/import" else 260000
+        if not length.isascii() or not length.isdigit() or len(length)>8 or int(length)>limit:
             return JSONResponse({"detail":"Некорректный размер запроса"},413)
         if request.headers.get("content-type","").split(";")[0]!="application/json":
             return JSONResponse({"detail":"Ожидается JSON"},415)
@@ -174,7 +185,7 @@ def root(): return FileResponse(STATIC/"index.html")
 
 @app.get("/assets/{name}")
 def asset(name: str):
-    if name not in {"ui.css","ui.js"}: raise HTTPException(404)
+    if name not in {"ui.css","ui.js","help-vpn.gif","help-ports.gif"}: raise HTTPException(404)
     return FileResponse(STATIC/name)
 
 
@@ -211,6 +222,81 @@ async def unlock(details: Secret, request: Request, response: Response):
         session=secrets.token_urlsafe(48)
         response.set_cookie("portglass",session,httponly=True,samesite="strict",path="/")
     return {"ok":True}
+
+
+def validate_backup(data):
+    if not isinstance(data, dict) or set(data) != {"profiles", "rules"}:
+        raise ValueError()
+    profiles, rules = data["profiles"], data["rules"]
+    if not isinstance(profiles, dict) or not isinstance(rules, dict) or len(rules) > len(PORTS):
+        raise ValueError()
+    used = set()
+    for key, raw in profiles.items():
+        if str(uuid.UUID(key)) != key:
+            raise ValueError()
+        p = Profile.model_validate(raw)
+        if raw != p.model_dump():
+            raise ValueError()
+        normalize(p.config)
+        quoted(p.username)
+        quoted(p.password)
+    for key, raw in rules.items():
+        if str(uuid.UUID(key)) != key:
+            raise ValueError()
+        rule = Rule.model_validate(raw)
+        if raw != {"id":key, **rule.model_dump()}:
+            raise ValueError()
+        if rule.port in used or rule.route != "direct" and rule.route not in profiles:
+            raise ValueError()
+        target_ipv4(rule.target)
+        used.add(rule.port)
+
+
+@app.post("/api/export")
+async def export_backup(request: Request, details: Secret):
+    global next_attempt
+    async with mutex:
+        require(request)
+        if time.monotonic()<next_attempt:
+            raise HTTPException(429,"Повтори через пару секунд")
+        next_attempt=time.monotonic()+2
+        if not await asyncio.to_thread(vault.verify_password, details.password):
+            raise HTTPException(401,"Неверный мастер-пароль")
+        try:
+            archive = await asyncio.to_thread(export_zip, vault.path.read_bytes(), details.password)
+        except (OSError, ValueError):
+            raise HTTPException(409,"Не удалось экспортировать хранилище")
+    return Response(archive, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="quiet-port-backup-{date.today().isoformat()}.zip"'
+    })
+
+
+@app.post("/api/import")
+async def import_backup(request: Request, details: ImportRequest, response: Response):
+    global session, next_attempt
+    async with mutex:
+        if vault.path.exists():
+            raise HTTPException(409,"Импорт доступен только при первом запуске")
+        if time.monotonic()<next_attempt:
+            raise HTTPException(429,"Повтори через пару секунд")
+        next_attempt=time.monotonic()+2
+        try:
+            data = base64.b64decode(details.archive, validate=True)
+            raw = await asyncio.to_thread(read_zip, data, details.password)
+            await asyncio.to_thread(vault.restore, raw, details.password, validate_backup)
+        except (binascii.Error, InvalidTag, ValueError, ValidationError, TypeError, UnicodeError):
+            raise HTTPException(400,"Неверный мастер-пароль, повреждённый или несовместимый архив")
+        except OSError:
+            raise HTTPException(409,"Нет доступа к хранилищу")
+        try:
+            await apply_rules()
+        except OSError:
+            vault.lock()
+            await apply_rules()
+            raise HTTPException(409,"Архив сохранён, но порты не запустились. Войди повторно")
+        session=secrets.token_urlsafe(48)
+        response.set_cookie("portglass", session, httponly=True, samesite="strict", path="/")
+    return {"ok": True}
 
 
 @app.post("/api/lock")
@@ -282,6 +368,13 @@ async def otp(request: Request,details: Code):
     return {"ok":True}
 
 
+def target_ipv4(value):
+    dest=ipaddress.IPv4Address(value)
+    if dest.is_unspecified or dest.is_multicast or dest.is_loopback or dest.is_link_local or dest.is_reserved:
+        raise ValueError()
+    return dest
+
+
 @app.post("/api/rules")
 async def new_rule(request: Request,rule: Rule):
     return await save_rule(request,str(uuid.uuid4()),rule,True)
@@ -292,9 +385,7 @@ async def save_rule(request: Request,key: str,rule: Rule,new=False):
     async with mutex:
         require(request)
         try:
-            dest=ipaddress.IPv4Address(rule.target)
-            if dest.is_unspecified or dest.is_multicast or dest.is_loopback or dest.is_link_local or dest.is_reserved:
-                raise ValueError()
+            target_ipv4(rule.target)
         except ValueError: raise HTTPException(400,"Укажи обычный IPv4-адрес назначения")
         if rule.route!="direct" and rule.route not in vault.data["profiles"]:
             raise HTTPException(404,"Профиль VPN не найден")

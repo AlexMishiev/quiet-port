@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import secrets
@@ -26,13 +27,7 @@ class Vault:
         if self.path.exists():
             if create:
                 raise ValueError("Хранилище уже существует")
-            raw = self.path.read_bytes()
-            if len(raw) < len(MAGIC) + 44 or not raw.startswith(MAGIC):
-                raise ValueError("Некорректный формат хранилища")
-            start = len(MAGIC)
-            salt, nonce = raw[start:start+16], raw[start+16:start+28]
-            key = self.derive(password, salt)
-            data = json.loads(AESGCM(key).decrypt(nonce, raw[start+28:], MAGIC + salt))
+            key, salt, data = self.decode(self.path.read_bytes(), password)
         else:
             if not create:
                 raise ValueError("Сначала создай хранилище")
@@ -48,6 +43,30 @@ class Vault:
             except Exception:
                 self.lock()
                 raise
+
+    def decode(self, raw, password):
+        if len(raw) < len(MAGIC) + 44 or not raw.startswith(MAGIC):
+            raise ValueError("Некорректный формат хранилища")
+        start = len(MAGIC)
+        salt, nonce = raw[start:start+16], raw[start+16:start+28]
+        key = self.derive(password, salt)
+        data = json.loads(AESGCM(key).decrypt(nonce, raw[start+28:], MAGIC + salt))
+        return key, salt, data
+
+    def verify_password(self, password):
+        return bool(self.key and self.salt and hmac.compare_digest(self.key, self.derive(password, self.salt)))
+
+    def restore(self, raw, password, validate):
+        if self.path.exists():
+            raise ValueError("Хранилище уже существует")
+        key, salt, data = self.decode(raw, password)
+        validate(data)
+        self.key, self.salt, self.data = key, salt, data
+        try:
+            self.save()
+        except Exception:
+            self.lock()
+            raise
 
     def save(self):
         assert self.key and self.salt and self.data is not None
