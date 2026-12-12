@@ -2,7 +2,7 @@ name: quiet-port-harness
 x-common: &common
   image: quiet-port:local
   volumes:
-    - ./harness:/harness:ro
+    - .:/harness:ro
   networks: [lab]
 services:
   gateway:
@@ -28,14 +28,14 @@ services:
       - /test-data:mode=0700,size=8m
   fixture:
     <<: *common
-    command: [python, /harness/fixture.py]
+    command: [python, /harness/fixtures/openvpn_lab.py]
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
     devices: [/dev/net/tun:/dev/net/tun]
     tmpfs: ["/tmp:mode=0700,size=8m"]
   check:
     <<: *common
-    command: [python, /harness/check.py]
+    command: [python, /harness/tests/check.py]
     depends_on: [gateway, restored, fixture]
 networks:
   lab:

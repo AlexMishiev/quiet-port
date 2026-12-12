@@ -16,9 +16,9 @@ jobs:
           test -c /dev/net/tun
       - run: docker compose config --quiet
       - run: docker compose build gateway
-      - run: docker compose -f compose.harness.yaml up --abort-on-container-exit --exit-code-from check
+      - run: docker compose -f harness/compose.yaml up --abort-on-container-exit --exit-code-from check
       - if: always()
-        run: docker compose -f compose.harness.yaml down
+        run: docker compose -f harness/compose.yaml down
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: docker

@@ -9,17 +9,27 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0,"/app")
-from quiet_port.vpn import OpenVPN, normalize
-from quiet_port.main import validate_backup
-from quiet_port.ports import render
-from quiet_port.standalone import layout, powershell_command
+from quiet_port.networking.vpn import OpenVPN, normalize
+from quiet_port.api.schemas import validate_backup
+from quiet_port.deployment.ports import render
+from quiet_port.deployment.standalone import layout, parse_bindings, powershell_command
 
 portable = layout([14543, 13389], {"14543": "192.0.2.10"})
 service = portable["services"]["gateway"]
 assert service["ports"] == ["127.0.0.1:18480:8080/tcp", "127.0.0.1:13389:13389/tcp",
                              "127.0.0.1:13389:13389/udp", "192.0.2.10:14543:14543/tcp", "192.0.2.10:14543:14543/udp"]
 assert service["volumes"] == ["vault:/data"] and "build" not in service
-assert json.loads(powershell_command([14543, 13389], {"14543": "192.0.2.10"}).split("' | docker compose", 1)[0][1:]) == portable
+command = powershell_command([14543, 13389], {"14543": "192.0.2.10"})
+assert "'13389=127.0.0.1'\n    '14543=192.0.2.10'" in command
+assert '"services"' not in command and "@quietPortBindings |" in command
+assert layout(*parse_bindings(["13389=127.0.0.1", "14543=192.0.2.10"])) == portable
+for args in (["13389=127.0.0.1"] * 2, ["x=127.0.0.1"], ["14543=10.0.0.0/8"]):
+    try:
+        parse_bindings(args)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Invalid CLI binding accepted")
 for invalid in ("192.0.2.0/24", "127.0.0.1' | command"):
     try:
         powershell_command([14543], {"14543": invalid})
@@ -44,7 +54,7 @@ validate_backup({"profiles":{},"rules":{legacy_id:{
 print("PASS: backward compatibility with rules lacking a protocol")
 
 from cryptography.exceptions import InvalidTag
-from quiet_port.vault import Vault
+from quiet_port.storage.vault import Vault
 from tempfile import TemporaryDirectory
 
 with TemporaryDirectory() as d:
@@ -133,7 +143,7 @@ api("/api/unlock",{"password":"fixture-master-2026","create":True})
 assert request("/api/status")[1]["project_dir"]==r"C:\Test Projects\Quiet Port"
 ip=socket.gethostbyname("fixture")
 vpn_ids=[]
-for mode in ("plain","mfa"):
+for mode in ("plain","mfa","cert"):
     profile=wait(lambda:urlopen("http://fixture:9090/profile/"+mode,timeout=2).read().decode(),"fixture unavailable")
     assert all(x in normalize(profile) for x in ("server-poll-timeout","dev-type","push-peer-info"))
     for bad in ("dev-type tap","up /bin/false"):
@@ -141,7 +151,13 @@ for mode in ("plain","mfa"):
         try:normalize(old)
         except ValueError:pass
         else:raise AssertionError("unsafe profile accepted")
-    candidate=dict(name=mode,config=profile,username="fixture-user",password="fixture-password")
+    candidate=dict(name=mode,config=profile)
+    api("/api/profiles",{**candidate,"username":"fixture-user"},400)
+    if mode!="cert":
+        api("/api/profiles",candidate,400)
+        candidate.update(username="fixture-user",password="fixture-password")
+    else:
+        assert "\nauth-user-pass\n" not in normalize(profile)
     api("/api/profiles",{**candidate,"username":"fixture-user\nmanagement 0.0.0.0 3333"},422)
     api("/api/profiles",{**candidate,"config":profile+"\nup /bin/false\n"},400)
     api("/api/profiles",{**candidate,"script_security":3},422)
@@ -223,7 +239,7 @@ for i,key in enumerate(vpn_ids):
     api("/api/rules",{**tunnel,"protocol":"udp","target_port":9091})
     udp_check(port,b"before VPN",receive=False)
     api("/api/profiles/"+key+"/connect",{})
-    if i:
+    if i==1:
         wait(lambda:state("otp"),"static challenge not presented")
         api("/api/vpn/otp",{"code":"123456"})
     wait(lambda:state("online"),"VPN did not come up")
@@ -240,7 +256,7 @@ for i,key in enumerate(vpn_ids):
     try:urlopen(f"http://gateway:{port}/",timeout=3).read()
     except (OSError,http.client.HTTPException):pass
     else:raise AssertionError("VPN rule did not fail closed")
-    print("PASS: real OpenVPN with "+("six-digit challenge" if i else "user/password only")+", tunneled TCP/UDP and disconnect")
+    print("PASS: real OpenVPN with "+("user/password only","six-digit challenge","client certificate only")[i]+", tunneled TCP/UDP and disconnect")
 
 api("/api/lock",{})
 assert request("/api/status")[1]["unlocked"] is False
@@ -249,7 +265,7 @@ except (OSError,http.client.HTTPException):pass
 else:raise AssertionError("locked gateway left a direct port open")
 time.sleep(2.1)
 api("/api/unlock",{"password":"fixture-master-2026"})
-assert len(request("/api/status")[1]["profiles"])==2
+assert len(request("/api/status")[1]["profiles"])==3
 assert urlopen("http://gateway:13380/",timeout=4).read()
 print("PASS: lock closes listeners; encrypted state restores on unlock")
 
@@ -274,13 +290,17 @@ time.sleep(2.1)
 assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==200
 new=request("/api/status",service="restored")[1]
 assert new["project_dir"] is None
-assert {p["name"] for p in new["profiles"]}=={"plain","mfa"}
-assert len(new["rules"])==6 and new["vpn"]["state"]=="offline"
-assert sum(x["protocol"]=="udp" for x in new["rules"])==3
+assert {p["name"] for p in new["profiles"]}=={"plain","mfa","cert"}
+assert len(new["rules"])==8 and new["vpn"]["state"]=="offline"
+assert sum(x["protocol"]=="udp" for x in new["rules"])==4
 udp_check(13380,b"restored UDP","restored")
 assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==409
 assert urlopen("http://restored:13380/",timeout=4).read()
 for gif in ("help-vpn.gif","help-ports.gif"):
     status,img=request("/assets/"+gif,service="restored")
     assert status==200 and img.startswith(b"GIF89a") and b"NETSCAPE2.0" in img
+    assert tuple(int.from_bytes(img[i:i+2], "little") for i in (6,8))==(1920,1080)
+    status,poster=request("/assets/"+gif.replace(".gif",".png"),service="restored")
+    assert status==200 and poster.startswith(b"\x89PNG\r\n\x1a\n")
+    assert tuple(int.from_bytes(poster[i:i+4], "big") for i in (16,20))==(1920,1080)
 print("PASS: AES-256 ZIP, wrong password rejected, clean restore, profiles and rules restored, GIF assets")

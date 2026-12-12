@@ -1,8 +1,7 @@
-# Тихий порт · contributor harness
+# Тихий порт: памятка для разработчика
 
-- This is a local owner-operated gateway. Keep admin and TCP forwards bound to Windows loopback in Compose. Do not add Windows services, scripts, DPAPI, registry changes or portproxy rules.
-- All routing stays in the Linux container. A rule for profile A must never use profile B or fall back to the direct interface. When a tunnel disconnects/changes or the vault locks, close affected established sessions too.
-- Preserve VPN authentication. Codes are user-supplied once, never cached, logged or persisted. Never ingest a customer's real profiles, targets or credentials into tests or GitHub. The isolated fixture uses synthetic keys per test run.
-- Changes to VPN, vault or routing must pass the harness from README. For UI changes, open the local page and exercise create/unlock, rule editing and OTP presentation. Do not publish the admin page remotely.
-- Source map: `quiet_port/vpn.py` OpenVPN, `quiet_port/main.py` management and data plane, `quiet_port/vault.py` persistence, `static/` web UI. CI entry point: `.github/workflows/harness.yml`.
-- Repository host is GitHub. Keep the repository private unless the owner directs otherwise.
+- Вход Uvicorn: `quiet_port/main.py`. HTTP, SSE и сессия: `quiet_port/api/`. OpenVPN и TCP/UDP: `quiet_port/networking/`. Шифрование и архивы: `quiet_port/storage/`. Публикация портов и Compose stdin: `quiet_port/deployment/`. Интерфейс: `quiet_port/web/`.
+- Админка остаётся на loopback. Внешняя привязка отдельных портов требует явного подтверждения. Не добавляй Docker socket, Windows-службы, правки маршрутов, реестра или portproxy.
+- Правило VPN не использует другой профиль или прямой маршрут. При блокировке хранилища и потере туннеля уже открытые затронутые сессии закрываются.
+- Не логируй и не сохраняй одноразовые коды. Не переноси в тесты, скриншоты и Git реальные профили, ключи, учётки, IP и содержимое томов.
+- Для локальной проверки запускай [харнес](docs/HARNESS.md). Релизные теги, сборку и публикацию запускай только по отдельной команде владельца. Одобрение структуры, README или скриншотов не заменяет эту команду.

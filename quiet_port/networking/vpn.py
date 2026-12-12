@@ -22,11 +22,11 @@ SKIP = {"dev","verb","mute","auth-user-pass","persist-tun","ignore-unknown-optio
         "block-outside-dns","allow-compression","auth-retry","auth-token-user"}
 
 
-def normalize(text):
+def normalize(text, has_credentials=None):
     if len(text.encode()) > 196608 or "\x00" in text:
         raise ValueError("Слишком большой или некорректный профиль")
     result, active, tags = [], None, set()
-    remote = False
+    remote = auth = False
     for raw in text.lstrip("\ufeff").splitlines():
         line = raw.strip()
         if active:
@@ -59,6 +59,8 @@ def normalize(text):
             raise ValueError("Профиль содержит неподдерживаемую директиву: " + opt)
         if opt in {"dev","dev-type"} and vals != ["tun"]:
             raise ValueError("Поддерживается только интерфейс tun")
+        if opt in {"auth-user-pass", "static-challenge"}:
+            auth = True
         if opt == "auth-user-pass" and vals:
             raise ValueError("Внешний файл паролей в профиле не поддерживается")
         if opt in INLINE:
@@ -75,9 +77,21 @@ def normalize(text):
             result.append(" ".join('"' + part.replace("\\","\\\\").replace('"','\\"') + '"' for part in args))
     if active or "ca" not in tags or not remote:
         raise ValueError("Профиль должен содержать remote и встроенный блок CA")
-    return "\n".join(result + ["dev tun0","remote-cert-tls server","auth-user-pass",
-        "auth-nocache","auth-retry interact","allow-compression no","verb 2",
+    if auth and has_credentials is False:
+        raise ValueError("Этот профиль OpenVPN требует логин и пароль")
+    login_options = ["auth-user-pass","auth-nocache","auth-retry interact"] if auth or has_credentials else []
+    return "\n".join(result + ["dev tun0","remote-cert-tls server"] + login_options + [
+        "allow-compression no","verb 2",
         "script-security 1","pull-filter ignore \"redirect-gateway\"","pull-filter ignore \"redirect-private\""]) + "\n"
+
+
+def profile_config(config, username, password):
+    if bool(username) != bool(password):
+        raise ValueError("Введи и логин, и пароль или оставь оба поля пустыми")
+    if username:
+        quoted(username)
+        quoted(password)
+    return normalize(config, has_credentials=bool(username))
 
 
 def quoted(text):
@@ -137,6 +151,9 @@ class OpenVPN:
                 self.challenge=None
                 self.set_state("auth_failed")
         elif line.startswith(">PASSWORD:Need 'Auth' username/password"):
+            if not (profile.get("username") and profile.get("password")):
+                self.set_state("auth_failed")
+                return
             if self.challenge and self.challenge[0]=="dynamic":
                 return
             if self.state == "auth_failed":
@@ -165,8 +182,8 @@ class OpenVPN:
             await self.credentials(b,"CRV1::"+a+"::"+value)
 
     async def start(self, key, profile):
+        config=profile_config(profile["config"],profile.get("username", ""),profile.get("password", ""))
         await self.stop()
-        config=normalize(profile["config"])
         self.profile=key
         self.set_state("connecting")
         self.task=asyncio.create_task(self.run(config, profile))

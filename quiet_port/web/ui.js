@@ -1,6 +1,8 @@
 "use strict";
 const $=id=>document.getElementById(id);
+const uiPx=n=>n*parseFloat(getComputedStyle(document.documentElement).fontSize)/16;
 let current={}, editing=null, stream=null, draftPorts=[], draftBindings={};
+let portDraftRevision=0, portSaveConfirmed=false;
 const messages={offline:"VPN отключён",connecting:"Подключение…",online:"VPN подключён",otp:"Ожидается одноразовый код",auth_failed:"VPN отклонил логин, пароль или код",unsupported:"Этот способ входа не поддерживается. Нужен профиль OpenVPN с обычным входом или шестизначным кодом.",error:"VPN не подключился. Проверь доступность сервера и совместимость профиля."};
 function el(tag,text,cls){const x=document.createElement(tag);if(text)x.textContent=text;if(cls)x.className=cls;return x}
 function button(text,fn){const b=el("button",text,"quiet");b.type="button";b.onclick=()=>guard(fn);return b}
@@ -182,18 +184,110 @@ submit("restoreform",async f=>{
   await fetchJson("/api/import",{archive:await asBase64(archive),password:f.elements.password.value});
   $("restoredlg").close();connectEvents();
 });
-for(const b of document.querySelectorAll(".help-icon")){
-  const anchor=b.closest(".help-anchor");
-  b.onclick=()=>{
-    const open=!anchor.classList.contains("open");
-    anchor.classList.toggle("open",open);anchor.classList.toggle("closed",!open);
-    b.setAttribute("aria-expanded",String(open));
+const reduceHelpMotion=matchMedia("(prefers-reduced-motion: reduce)");
+const helpMenus=new Set();
+let helpPlayId=0;
+const helpPreview=$("help-preview-dialog");
+const helpPreviewImage=$("help-preview-image");
+helpPreview.addEventListener("close",()=>helpPreviewImage.removeAttribute("src"));
+for(const button of document.querySelectorAll(".help-icon")){
+  const anchor=button.closest(".help-anchor");
+  const panel=$(button.getAttribute("aria-controls"));
+  const picture=panel.querySelector("img");
+  const play=panel.querySelector(".help-play");
+  const gif=picture.dataset.gif;
+  const poster=picture.getAttribute("src");
+  let pinned=false, playing=false, closeTimer;
+  const isOpen=()=>panel.matches(":popover-open");
+  function position(){
+    if(!isOpen())return;
+    const margin=uiPx(8), gap=uiPx(6), rect=button.getBoundingClientRect();
+    panel.style.width=Math.min(uiPx(405),innerWidth-2*margin)+"px";
+    panel.style.maxHeight=Math.max(0,innerHeight-2*margin)+"px";
+    const width=panel.offsetWidth;
+    const below=innerHeight-margin-rect.bottom-gap, above=rect.top-margin-gap;
+    const sideFits=innerWidth-rect.right-gap-margin>=width||rect.left-gap-margin>=width;
+    if(!sideFits&&panel.scrollHeight>panel.clientHeight+1){
+      panel.style.maxHeight=Math.max(1,below,above)+"px";
+    }
+    const height=panel.offsetHeight;
+    const down=below>=height||below>=above;
+    let top=down?rect.bottom+gap:rect.top-gap-height;
+    let left=Math.min(Math.max(margin,rect.right-width),innerWidth-width-margin);
+    top=Math.min(Math.max(margin,top),innerHeight-height-margin);
+    if(top<rect.bottom&&top+height>rect.top){
+      if(innerWidth-rect.right-gap-margin>=width)left=rect.right+gap;
+      else if(rect.left-gap-margin>=width)left=rect.left-gap-width;
+    }
+    panel.style.top=top+"px";
+    panel.style.left=left+"px";
+  }
+  function start(){
+    if(playing)return;
+    playing=true;
+    play.hidden=true;
+    // A fresh URL starts the GIF from the first frame every time it opens.
+    picture.src=gif+"?play="+(++helpPlayId);
+    position();
+  }
+  function close(){
+    clearTimeout(closeTimer);
+    pinned=false;
+    if(isOpen())panel.hidePopover();
+    if(playing)picture.src=poster;
+    playing=false;
+    button.setAttribute("aria-expanded","false");
+  }
+  function open(explicit=false){
+    clearTimeout(closeTimer);
+    if(!isOpen()){
+      for(const menu of helpMenus)if(menu!==close)menu();
+      play.hidden=!reduceHelpMotion.matches;
+      panel.showPopover();
+      panel.scrollTop=0;
+      button.setAttribute("aria-expanded","true");
+    }
+    if(explicit||!reduceHelpMotion.matches)start();
+    position();
+  }
+  function deferClose(){
+    clearTimeout(closeTimer);
+    closeTimer=setTimeout(()=>{
+      if(!pinned&&!anchor.matches(":hover")&&!anchor.contains(document.activeElement))close();
+    },140);
+  }
+  helpMenus.add(close);
+  anchor.addEventListener("pointerenter",e=>{if(e.pointerType!=="touch")open()});
+  anchor.addEventListener("pointerleave",deferClose);
+  anchor.addEventListener("focusin",()=>{if(!isOpen())open()});
+  anchor.addEventListener("focusout",deferClose);
+  panel.addEventListener("pointerenter",()=>clearTimeout(closeTimer));
+  panel.addEventListener("pointerleave",deferClose);
+  picture.addEventListener("load",position);
+  panel.querySelector(".help-media").onclick=()=>{
+    const heading=anchor.closest(".card").querySelector("h2").textContent;
+    $("help-preview-title").textContent=heading;
+    helpPreviewImage.alt=picture.alt;
+    helpPreviewImage.src=gif+"?play="+(++helpPlayId);
+    button.focus({preventScroll:true});
+    close();
+    openDlg("help-preview-dialog");
   };
-  b.addEventListener("keydown",e=>{
-    if(e.key==="Escape"){anchor.classList.remove("open");anchor.classList.add("closed");b.setAttribute("aria-expanded","false")}
+  play.onclick=()=>{pinned=true;button.focus({preventScroll:true});start()};
+  button.onclick=()=>{
+    if(pinned){close();return}
+    open(true);
+    pinned=true;
+  };
+  anchor.addEventListener("keydown",e=>{
+    if(e.key!=="Escape"||!isOpen())return;
+    e.stopPropagation();
+    button.focus({preventScroll:true});
+    close();
   });
-  anchor.addEventListener("mouseleave",()=>{if(!anchor.classList.contains("open"))anchor.classList.remove("closed")});
-  b.addEventListener("blur",()=>{anchor.classList.remove("open","closed");b.setAttribute("aria-expanded","false")});
+  document.addEventListener("pointerdown",e=>{if(!anchor.contains(e.target))close()});
+  window.addEventListener("resize",position);
+  window.addEventListener("scroll",position,{passive:true});
 }
 const selects=new Map();
 function stylizeSelect(select,index){
@@ -227,11 +321,11 @@ function stylizeSelect(select,index){
   }
   function position(){
     if(!opened())return;
-    const r=trigger.getBoundingClientRect(), margin=8, gap=5;
+    const r=trigger.getBoundingClientRect(), margin=uiPx(8), gap=uiPx(5);
     const below=innerHeight-r.bottom-gap-margin, above=r.top-gap-margin;
-    const up=below<Math.min(menu.scrollHeight,220)&&above>below;
-    const height=Math.min(240,Math.max(28,up?above:below));
-    const width=Math.min(Math.max(r.width,95),innerWidth-2*margin);
+    const up=below<Math.min(menu.scrollHeight,uiPx(220))&&above>below;
+    const height=Math.min(uiPx(240),Math.max(uiPx(28),up?above:below));
+    const width=Math.min(Math.max(r.width,uiPx(95)),innerWidth-2*margin);
     menu.style.width=width+"px";
     menu.style.left=Math.min(Math.max(margin,r.left),innerWidth-width-margin)+"px";
     menu.style.maxHeight=height+"px";
@@ -276,17 +370,29 @@ function stylizeSelect(select,index){
 }
 Array.from(document.querySelectorAll("#ruleform select")).forEach(stylizeSelect);
 
+function portSettingsKey(ports, bindings){
+  return JSON.stringify(ports.map(p=>[p,bindings?.[p]??"127.0.0.1"]));
+}
+function invalidatePortCommand(){
+  portDraftRevision++;
+  portSaveConfirmed=false;
+  $("port-command-block").hidden=true;
+  $("portable-details").open=false;
+}
 function renderPortInfo(){
   $("project-location").hidden=!current.project_dir;
   $("project-dir").textContent=current.project_dir??"";
   const p=current.ports??[], desired=current.desired_ports??p;
-  const pending=JSON.stringify(p)!==JSON.stringify(desired)||desired.some(port=>(current.desired_bindings?.[port]??"127.0.0.1")!==(current.port_bindings?.[port]??"127.0.0.1"));
+  const desiredKey=portSettingsKey(desired,current.desired_bindings);
+  const pending=portSettingsKey(p,current.port_bindings)!==desiredKey;
+  $("port-command-block").hidden=!portSaveConfirmed||!!current.port_settings_error||
+    desiredKey!==portSettingsKey(draftPorts,draftBindings);
   $("port-apply-command").hidden=!!current.standalone;
-  $("portable-command").hidden=!current.standalone_apply;
-  $("copy-port-command").hidden=!current.standalone_apply;
-  $("portable-command").value=current.standalone_apply??"";
+  $("portable-panel").hidden=!current.standalone_apply;
+  $("portable-command").textContent=current.standalone_apply??"";
+  $("portable-status").textContent=pending?"Ожидает применения":"По сохранённым настройкам";
   $("port-command-hint").textContent=current.standalone
-    ?current.standalone_apply?"После сохранения выполни команду в PowerShell из любой папки:":"Команда недоступна: сначала сохрани настройки портов."
+    ?"Вставь команду в PowerShell из любой папки."
     :"В каталоге проекта выполни:";
   $("port-apply-command").textContent=current.ports_configured
     ?"docker compose up -d --no-build":"docker compose -f compose.yaml -f .runtime/ports.compose.yaml up -d --no-build";
@@ -295,12 +401,13 @@ function renderPortInfo(){
     (current.port_settings_error?" Файл настроек портов не читается.":"");
 }
 function renderDraft(){
+  invalidatePortCommand();
   $("port-chips").replaceChildren(...draftPorts.map(p=>{
     const chip=el("span","","port-chip");
     const address=draftBindings[p]??"127.0.0.1";
     const edit=el("button",address==="127.0.0.1"?String(p):p+" · "+address);
     edit.type="button";edit.setAttribute("aria-label","Изменить привязку порта "+p);
-    edit.onclick=()=>{$("port-entry").value=p;$("port-bind").value=address;$("port-bind").focus()};
+    edit.onclick=()=>{invalidatePortCommand();$("port-entry").value=p;$("port-bind").value=address;$("port-bind").focus()};
     const remove=el("button","×");remove.type="button";remove.setAttribute("aria-label","Убрать порт "+p);
     remove.onclick=()=>{draftPorts=draftPorts.filter(x=>x!==p);delete draftBindings[p];renderDraft()};
     chip.append(edit,remove);return chip;
@@ -329,15 +436,27 @@ $("portsbtn").onclick=()=>{
   draftBindings=Object.fromEntries(draftPorts.map(p=>[p,current.desired_bindings?.[p]??"127.0.0.1"]));
   $("portsform").reset();renderDraft();openDlg("portsdlg");
 };
+$("portable-details").addEventListener("toggle",e=>{
+  e.currentTarget.querySelector("summary").textContent=e.currentTarget.open?"Свернуть команду":"Показать команду";
+});
 $("copy-port-command").onclick=()=>guard(async()=>{
-  await navigator.clipboard.writeText($("portable-command").value);
+  if($("port-command-block").hidden||!current.standalone_apply)return;
+  await navigator.clipboard.writeText(current.standalone_apply);
   const button=$("copy-port-command");
   button.textContent="Скопировано";
-  setTimeout(()=>{button.textContent="Копировать команду"},1800);
+  setTimeout(()=>{button.textContent="Копировать"},1800);
 },$("portsform"));
 $("port-add").onclick=()=>guard(async()=>addPort(),$("portsform"));
-for(const id of ["port-entry","port-bind"])$(id).addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();guard(async()=>addPort(),$("portsform"))}});
+for(const id of ["port-entry","port-bind"]){
+  $(id).addEventListener("input",invalidatePortCommand);
+  $(id).addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();guard(async()=>addPort(),$("portsform"))}});
+}
 submit("portsform",async()=>{
+  invalidatePortCommand();
+  const revision=portDraftRevision;
   await fetchJson("/api/ports",{ports:draftPorts,bindings:draftBindings,confirm_external:$("confirm-external").checked});
+  if(revision!==portDraftRevision||!$("portsdlg").open)return;
+  portSaveConfirmed=true;
+  renderPortInfo();
 });
 connectEvents();

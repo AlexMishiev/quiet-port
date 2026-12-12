@@ -3,5 +3,5 @@
 !requirements.txt
 !quiet_port
 !quiet_port/**
-!static
-!static/**
+**/__pycache__
+**/*.pyc

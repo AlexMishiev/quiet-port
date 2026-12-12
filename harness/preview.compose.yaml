@@ -1,0 +1,13 @@
+# Synthetic demo only. The admin is reachable only on local port 18485.
+services:
+  gateway:
+    environment:
+      QUIET_PORT_ADMIN_PORT: "18485"
+      QUIET_PORT_STANDALONE: "1"
+      QUIET_PORT_ACTIVE_PORTS: "13389,14443"
+      QUIET_PORT_PORT_SETTINGS: /test-data/port-settings
+    networks: [lab, preview]
+    ports:
+      - "127.0.0.1:18485:8080"
+networks:
+  preview: {}

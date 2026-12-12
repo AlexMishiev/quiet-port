@@ -15,6 +15,9 @@ run("openssl","req","-x509","-newkey","rsa:2048","-noenc","-keyout","ca.key","-o
 run("openssl","req","-new","-newkey","rsa:2048","-noenc","-keyout","server.key","-out","server.csr","-subj","/CN=quiet-port-fixture")
 pathlib.Path("ext.cnf").write_text("keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n")
 run("openssl","x509","-req","-in","server.csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-out","server.pem","-days","1","-extfile","ext.cnf")
+run("openssl","req","-new","-newkey","rsa:2048","-noenc","-keyout","client.key","-out","client.csr","-subj","/CN=quiet-port-client")
+pathlib.Path("client-ext.cnf").write_text("keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n")
+run("openssl","x509","-req","-in","client.csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-out","client.pem","-days","1","-extfile","client-ext.cnf")
 pathlib.Path("/opt/quiet-port-fixture-auth.sh").write_text("""#!/bin/sh
 {
  IFS= read -r username
@@ -29,14 +32,16 @@ esac
 pathlib.Path("/opt/quiet-port-fixture-auth.sh").chmod(0o700)
 ip=subprocess.check_output(["hostname","-i"],text=True).split()[0]
 children=[]
-for port,network in ((11940,"10.212.240.0"),(11941,"10.212.241.0")):
+for port,network in ((11940,"10.212.240.0"),(11941,"10.212.241.0"),(11942,"10.212.242.0")):
     config=pathlib.Path(f"server{port}.conf")
-    auth_args="" if port==11940 else 'setenv QUIET_PORT_TEST_MFA 1\n'
+    auth_args='setenv QUIET_PORT_TEST_MFA 1\n' if port==11941 else ""
     verify="/opt/quiet-port-fixture-auth.sh"
     if port==11941:
         verify="/opt/quiet-port-fixture-mfa.sh"
         pathlib.Path(verify).write_text(pathlib.Path("/opt/quiet-port-fixture-auth.sh").read_text().replace("fixture-password|",""))
         pathlib.Path(verify).chmod(0o700)
+    auth_config = "verify-client-cert require\nremote-cert-tls client" if port==11942 else (
+        f"verify-client-cert none\nusername-as-common-name\nscript-security 2\nauth-user-pass-verify {verify} via-file")
     config.write_text(f"""dev tun
 proto udp
 port {port}
@@ -46,10 +51,7 @@ ca /tmp/ca.pem
 cert /tmp/server.pem
 key /tmp/server.key
 dh none
-verify-client-cert none
-username-as-common-name
-script-security 2
-auth-user-pass-verify {verify} via-file
+{auth_config}
 data-ciphers AES-256-GCM
 disable-dco
 verb 3
@@ -63,10 +65,14 @@ class Echo(BaseHTTPRequestHandler):
         if self.path.startswith("/profile/"):
             mode=self.path.rsplit("/",1)[-1]
             use_mfa=mode=="mfa"
-            body=(f"client\ndev tun\ndev-type tun\nserver-poll-timeout 8\npush-peer-info\nproto udp\nremote {ip} {11941 if use_mfa else 11940}\nnobind\n"
-               "remote-cert-tls server\nverify-x509-name quiet-port-fixture name\nauth-user-pass\n"
+            use_cert=mode=="cert"
+            port=11942 if use_cert else 11941 if use_mfa else 11940
+            auth=("<cert>\n"+pathlib.Path("client.pem").read_text()+"</cert>\n<key>\n"+
+                  pathlib.Path("client.key").read_text()+"</key>\n") if use_cert else "auth-user-pass\n"
+            body=(f"client\ndev tun\ndev-type tun\nserver-poll-timeout 8\npush-peer-info\nproto udp\nremote {ip} {port}\nnobind\n"
+               "remote-cert-tls server\nverify-x509-name quiet-port-fixture name\n"
                "data-ciphers AES-256-GCM\n"+('static-challenge "Test code" 0\n' if use_mfa else "")+
-               "<ca>\n"+pathlib.Path("ca.pem").read_text()+"</ca>\n").encode()
+               "<ca>\n"+pathlib.Path("ca.pem").read_text()+"</ca>\n"+auth).encode()
         else:body=f"fixture via {self.connection.getsockname()[0]}".encode()
         self.send_response(200)
         self.send_header("Content-Length",str(len(body)))
