@@ -9,9 +9,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0,"/app")
-from portglass.vpn import OpenVPN, normalize
-from portglass.main import validate_backup
-from portglass.ports import render
+from quiet_port.vpn import OpenVPN, normalize
+from quiet_port.main import validate_backup
+from quiet_port.ports import render
 
 assert 'ports: !override' in render([14443])
 assert '"127.0.0.1:14443:14443/udp"' in render([14443])
@@ -29,7 +29,7 @@ validate_backup({"profiles":{},"rules":{legacy_id:{
 print("PASS: backward compatibility with rules lacking a protocol")
 
 from cryptography.exceptions import InvalidTag
-from portglass.vault import Vault
+from quiet_port.vault import Vault
 from tempfile import TemporaryDirectory
 
 with TemporaryDirectory() as d:

@@ -1,6 +1,6 @@
-name: portglass-harness
+name: quiet-port-harness
 x-common: &common
-  image: portglass:local
+  image: quiet-port:local
   volumes:
     - ./harness:/harness:ro
   networks: [lab]
@@ -8,20 +8,20 @@ services:
   gateway:
     <<: *common
     environment:
-      PORTGLASS_DATA: /test-data
-      PORTGLASS_PORT_SETTINGS: /test-ports
+      QUIET_PORT_DATA: /test-data
+      QUIET_PORT_PORT_SETTINGS: /test-ports
       QUIET_PORT_PROJECT_DIR: 'C:\Test Projects\Quiet Port'
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, NET_RAW]
     devices: [/dev/net/tun:/dev/net/tun]
     tmpfs:
       - /test-data:mode=0700,size=8m
-      - /run/portglass:mode=0700,size=8m
+      - /run/quiet-port:mode=0700,size=8m
       - /test-ports:mode=0700,size=2m
   restored:
     <<: *common
     environment:
-      PORTGLASS_DATA: /test-data
+      QUIET_PORT_DATA: /test-data
     cap_drop: [ALL]
     cap_add: [NET_RAW]
     tmpfs:

@@ -8,6 +8,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+# On-disk format marker and authenticated data. Keep it unchanged for existing vaults and backups.
 MAGIC = b"PORTGLASS\x01"
 EMPTY = {"profiles": {}, "rules": {}}
 

@@ -2,7 +2,7 @@ name: quiet-port
 services:
   gateway:
     build: .
-    image: portglass:local
+    image: quiet-port:local
     environment:
       QUIET_PORT_PROJECT_DIR: ${QUIET_PORT_PROJECT_DIR:-}
     ports:
@@ -16,7 +16,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     read_only: true
     tmpfs:
-      - /run/portglass:rw,nosuid,nodev,noexec,mode=0700,size=8m
+      - /run/quiet-port:rw,nosuid,nodev,noexec,mode=0700,size=8m
       - /tmp:rw,nosuid,nodev,noexec,size=8m
     volumes:
       - vault:/data

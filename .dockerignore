@@ -1,7 +1,7 @@
 *
 !Dockerfile
 !requirements.txt
-!portglass
-!portglass/**
+!quiet_port
+!quiet_port/**
 !static
 !static/**

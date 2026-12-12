@@ -27,12 +27,12 @@ from .udp import open_udp
 from .vault import Vault
 from .vpn import OpenVPN, normalize, quoted
 
-WEB_PORT = int(os.getenv("PORTGLASS_ADMIN_PORT", "18480"))
+WEB_PORT = int(os.getenv("QUIET_PORT_ADMIN_PORT", "18480"))
 PORTS = port_config.active_ports()
 ACTIVE_BINDINGS = port_config.active_bindings(PORTS)
-PORT_SETTINGS = Path(os.getenv("PORTGLASS_PORT_SETTINGS", "/port-settings"))
+PORT_SETTINGS = Path(os.getenv("QUIET_PORT_PORT_SETTINGS", "/port-settings"))
 STATIC = Path(__file__).resolve().parents[1] / "static"
-vault = Vault(Path(os.getenv("PORTGLASS_DATA", "/data")) / "vault.enc")
+vault = Vault(Path(os.getenv("QUIET_PORT_DATA", "/data")) / "vault.enc")
 mutex = asyncio.Lock()
 session = None
 next_attempt = 0
@@ -258,7 +258,7 @@ async def invalid(_request, _error):
 
 
 def authorized(request):
-    token=request.cookies.get("portglass","")
+    token=request.cookies.get("quiet-port-session","")
     return session and token and secrets.compare_digest(token,session) and vault.data is not None
 
 
@@ -371,7 +371,7 @@ async def unlock(details: Secret, request: Request, response: Response):
             await apply_rules()
             raise HTTPException(409,"Не удалось открыть хранилище или запустить правила")
         session=secrets.token_urlsafe(48)
-        response.set_cookie("portglass",session,httponly=True,samesite="strict",path="/")
+        response.set_cookie("quiet-port-session",session,httponly=True,samesite="strict",path="/")
     return {"ok":True}
 
 
@@ -447,7 +447,7 @@ async def import_backup(request: Request, details: ImportRequest, response: Resp
             await apply_rules()
             raise HTTPException(409,"Архив сохранён, но порты не запустились. Войди повторно")
         session=secrets.token_urlsafe(48)
-        response.set_cookie("portglass", session, httponly=True, samesite="strict", path="/")
+        response.set_cookie("quiet-port-session", session, httponly=True, samesite="strict", path="/")
     return {"ok": True}
 
 
@@ -460,7 +460,7 @@ async def lock(request: Request,response: Response):
         vault.lock()
         await apply_rules()
         await vpn.stop()
-        response.delete_cookie("portglass")
+        response.delete_cookie("quiet-port-session")
     return {"ok":True}
 
 

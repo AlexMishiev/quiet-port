@@ -87,7 +87,7 @@ def quoted(text):
 
 
 class OpenVPN:
-    def __init__(self, directory="/run/portglass", binary="openvpn", on_change=lambda:None):
+    def __init__(self, directory="/run/quiet-port", binary="openvpn", on_change=lambda:None):
         self.dir = Path(directory)
         self.binary = binary
         self.on_change = on_change
