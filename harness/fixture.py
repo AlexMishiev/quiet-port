@@ -13,7 +13,7 @@ run("openssl","req","-x509","-newkey","rsa:2048","-noenc","-keyout","ca.key","-o
 run("openssl","req","-new","-newkey","rsa:2048","-noenc","-keyout","server.key","-out","server.csr","-subj","/CN=portglass-fixture")
 pathlib.Path("ext.cnf").write_text("keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n")
 run("openssl","x509","-req","-in","server.csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-out","server.pem","-days","1","-extfile","ext.cnf")
-pathlib.Path("check.sh").write_text("""#!/bin/sh
+pathlib.Path("/opt/portglass-fixture-auth.sh").write_text("""#!/bin/sh
 {
  IFS= read -r username
  IFS= read -r password || :
@@ -24,16 +24,16 @@ case "$password" in
   *) exit 1;;
 esac
 """)
-pathlib.Path("check.sh").chmod(0o700)
+pathlib.Path("/opt/portglass-fixture-auth.sh").chmod(0o700)
 ip=subprocess.check_output(["hostname","-i"],text=True).split()[0]
 children=[]
 for port,network in ((11940,"10.212.240.0"),(11941,"10.212.241.0")):
     config=pathlib.Path(f"server{port}.conf")
     auth_args="" if port==11940 else 'setenv PORTGLASS_TEST_MFA 1\n'
-    verify="check.sh"
+    verify="/opt/portglass-fixture-auth.sh"
     if port==11941:
-        verify="check-mfa.sh"
-        pathlib.Path(verify).write_text(pathlib.Path("check.sh").read_text().replace("fixture-password|",""))
+        verify="/opt/portglass-fixture-mfa.sh"
+        pathlib.Path(verify).write_text(pathlib.Path("/opt/portglass-fixture-auth.sh").read_text().replace("fixture-password|",""))
         pathlib.Path(verify).chmod(0o700)
     config.write_text(f"""dev tun
 proto udp
@@ -47,7 +47,7 @@ dh none
 verify-client-cert none
 username-as-common-name
 script-security 2
-auth-user-pass-verify /tmp/{verify} via-file
+auth-user-pass-verify {verify} via-file
 data-ciphers AES-256-GCM
 disable-dco
 verb 3
