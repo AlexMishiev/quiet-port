@@ -20,6 +20,8 @@ docker compose up -d --build
 docker run --rm --network none --entrypoint python ghcr.io/alexmishiev/quiet-port:stable -m quiet_port.standalone | docker compose -p quiet-port-standalone -f - up -d --no-build --wait
 ```
 
+**Если GHCR недоступен**, скачай `quiet-port-linux-amd64.tar.gz` из [GitHub Releases](https://github.com/AlexMishiev/quiet-port/releases). Сначала выполни `docker load -i .\quiet-port-linux-amd64.tar.gz` из папки загрузки, затем ту же команду запуска выше. В релизе также есть файл контрольной суммы SHA-256.
+
 Первый автономный запуск публикует только админку. Если на 18480 уже работает экземпляр из исходников, сначала останови его. Для переноса профилей и правил используй экспорт и импорт архива; у автономного режима свой Docker-том.
 
 ## Как провести первое подключение
