@@ -11,11 +11,12 @@ import socket
 import time
 from datetime import date
 import uuid
+import unicodedata
 
 from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .backup import MAX_BASE64, export_zip, read_zip
 
@@ -35,34 +36,67 @@ vpn_peers = set()
 vpn = OpenVPN(on_change=lambda: [t.cancel() for t in list(vpn_peers)] if vpn.state != "online" else None)
 
 
-class Secret(BaseModel):
+def clean_label(value):
+    if not value.strip() or any(unicodedata.category(c) in {"Cc","Cf","Cs","Zl","Zp"} for c in value):
+        raise ValueError("Некорректное название")
+    return value
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Secret(Input):
     password: str = Field(min_length=1,max_length=256)
     create: bool = False
 
 
-class ImportRequest(BaseModel):
+class ImportRequest(Input):
     password: str = Field(min_length=1, max_length=256)
     archive: str = Field(min_length=1, max_length=MAX_BASE64)
 
 
-class Profile(BaseModel):
+class Profile(Input):
     name: str = Field(min_length=1,max_length=80)
     username: str = Field(min_length=1,max_length=256)
     password: str = Field(min_length=1,max_length=256)
     config: str = Field(min_length=1,max_length=196608)
 
+    validate_name = field_validator("name")(clean_label)
 
-class Code(BaseModel):
+    @field_validator("username", "password")
+    @classmethod
+    def credentials_are_single_line(cls, value):
+        quoted(value)
+        return value
+
+
+class Code(Input):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
-class Rule(BaseModel):
+class Rule(Input):
     label: str = Field(min_length=1,max_length=80)
     port: int = Field(ge=13380,le=13389)
     target: str = Field(max_length=45)
     target_port: int = Field(ge=1,le=65535)
     route: str = Field(max_length=36)
     enabled: bool = True
+
+    validate_label = field_validator("label")(clean_label)
+
+    @field_validator("target")
+    @classmethod
+    def valid_target(cls, value):
+        target_ipv4(value)
+        return value
+
+    @field_validator("route")
+    @classmethod
+    def valid_route(cls, value):
+        if value != "direct" and str(uuid.UUID(value)) != value:
+            raise ValueError("Некорректный профиль VPN")
+        return value
 
 
 async def copy(reader, writer):
@@ -243,7 +277,7 @@ def validate_backup(data):
     for key, raw in rules.items():
         if str(uuid.UUID(key)) != key:
             raise ValueError()
-        rule = Rule.model_validate(raw)
+        rule = Rule.model_validate({k: v for k, v in raw.items() if k != 'id'})
         if raw != {"id":key, **rule.model_dump()}:
             raise ValueError()
         if rule.port in used or rule.route != "direct" and rule.route not in profiles:
@@ -381,7 +415,11 @@ async def new_rule(request: Request,rule: Rule):
 
 
 @app.post("/api/rules/{key}")
-async def save_rule(request: Request,key: str,rule: Rule,new=False):
+async def edit_rule(request: Request,key: str,rule: Rule):
+    return await save_rule(request, key, rule, False)
+
+
+async def save_rule(request: Request,key: str,rule: Rule,new: bool):
     async with mutex:
         require(request)
         try:

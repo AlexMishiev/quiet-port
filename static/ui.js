@@ -10,7 +10,15 @@ async function guard(fn,form){try{if(form){const prev=form.querySelector(".form-
 function action(path){return async()=>{await fetchJson(path,{});await refresh()}}
 function openDlg(id){const d=$(id);const error=d.querySelector(".form-error");if(error)error.remove();if(!d.open)d.showModal()}
 function row(title,sub,actions){const r=el("div","","row"), left=el("div"), right=el("div","","actions");left.append(el("strong",title),el("small",sub));right.append(...actions);r.append(left,right);return r}
-function list(where,items,empty){$(where).replaceChildren(...(items.length?items:[el("p",empty,"empty")]))}
+const listKeys={};
+function list(where,key,items,empty){
+  const target=$(where);
+  if(listKeys[where]===key)return;
+  listKeys[where]=key;
+  const offset=target.scrollTop, entries=items();
+  target.replaceChildren(...(entries.length?entries:[el("p",empty,"empty")]));
+  target.scrollTop=offset;
+}
 function showRule(rule){
   editing=rule?.id??null;
   const f=$("ruleform");f.reset();$("ruletitle").textContent=rule?"Изменить правило":"Правило проброса";
@@ -36,14 +44,14 @@ async function refresh(){
     }
     const v=current.vpn, prof=current.profiles.find(p=>p.id===v.profile);
     $("vpnstatus").textContent=(prof?prof.name+" · ":"")+(messages[v.state]??v.state);
-    list("profiles",current.profiles.map(p=>{
+    list("profiles",JSON.stringify([current.profiles,v]),()=>current.profiles.map(p=>{
       const active=v.profile===p.id&&!["offline","error","unsupported","auth_failed"].includes(v.state);
       const items=active?[button("Отключить",action("/api/vpn/disconnect"))]:[button("Подключить",action("/api/profiles/"+p.id+"/connect"))];
       if(active&&v.state==="otp")items.push(button("Ввести код",async()=>openDlg("otpdlg")));
       if(!active)items.push(button("Удалить",async()=>{if(confirm("Удалить профиль?"))await action("/api/profiles/"+p.id+"/delete")()}));
       return row(p.name,active?messages[v.state]:"OpenVPN",items);
     }),"Пока нет VPN. Прямые правила можно настроить и без него.");
-    list("rules",current.rules.map(r=>{
+    list("rules",JSON.stringify([current.rules,current.profiles,v]),()=>current.rules.map(r=>{
       const route=r.route==="direct"?"напрямую":current.profiles.find(p=>p.id===r.route)?.name??"VPN";
       const status=!r.enabled?"выключено":r.route==="direct"||v.profile===r.route&&v.state==="online"?"включено":"ждёт VPN";
       return row(r.label,"127.0.0.1:"+r.port+" → "+r.target+":"+r.target_port+" · "+route+" · "+status,[button("Изменить",async()=>showRule(r)),button("Удалить",async()=>{if(confirm("Удалить правило?"))await action("/api/rules/"+r.id+"/delete")()})]);
@@ -56,48 +64,54 @@ async function refresh(){
 function submit(id,fn){const f=$(id);f.onsubmit=e=>{e.preventDefault();const b=f.querySelector(".primary");b.disabled=true;guard(()=>fn(f),f).finally(()=>b.disabled=false)}}
 submit("unlock",async f=>{await fetchJson("/api/unlock",{password:f.elements.password.value,create:!current.initialized});f.reset();await refresh()});
 submit("profileform",async f=>{
-  const config=f.elements.config.value.trim();
+  const config=profileDrop.value;
   if(!config||new TextEncoder().encode(config).length>196608)throw Error("Вставь профиль или выбери .ovpn до 192 КБ");
   await fetchJson("/api/profiles",{name:f.elements.name.value.trim(),username:f.elements.username.value,password:f.elements.password.value,config});
-  resetProfile();$("profiledlg").close();await refresh();
+  profileDrop.reset();$("profiledlg").close();await refresh();
 });
 submit("ruleform",async f=>{const e=f.elements;await fetchJson("/api/rules"+(editing?"/"+editing:""),{label:e.label.value.trim(),route:e.route.value,port:Number(e.port.value),target:e.target.value.trim(),target_port:Number(e.target_port.value),enabled:e.enabled.checked});$("ruledlg").close();await refresh()});
 submit("otpform",async f=>{const code=otpInputs.map(x=>x.value).join("");f.reset();await fetchJson("/api/vpn/otp",{code});$("otpdlg").close();await refresh()});
-$("lock").onclick=()=>guard(action("/api/lock"));$("addprofile").onclick=()=>{resetProfile();openDlg("profiledlg")};$("addrule").onclick=()=>showRule(null);
+$("lock").onclick=()=>guard(action("/api/lock"));$("addprofile").onclick=()=>{$("profileform").reset();profileDrop.reset();openDlg("profiledlg");$("ovpn-drop").focus()};$("addrule").onclick=()=>showRule(null);
 for(const b of document.querySelectorAll(".close"))b.onclick=()=>{const d=b.closest("dialog");d.querySelector("form").reset();d.close()};
 for(const d of document.querySelectorAll("dialog"))d.addEventListener("close",()=>d.querySelector("form").reset());
-const defaultFileHint="Перетащи файл сюда или вставь текст через Ctrl+V";
-function resetProfile(){
-  $("profileform").reset();
-  $("ovpn-name").textContent=defaultFileHint;
-}
-async function fillProfile(file){
-  if(!file.name.toLowerCase().endsWith(".ovpn")||file.size>196608)throw Error("Выбери .ovpn до 192 КБ");
-  $("ovpn-text").value=await file.text();
-  $("ovpn-name").textContent=file.name;
-  $("ovpn-text").setCustomValidity("");
-}
-$("ovpn-file").onchange=e=>{const file=e.target.files[0];if(file)guard(()=>fillProfile(file),$("profileform"))};
-$("ovpn-text").oninput=()=>{$("ovpn-name").textContent="Текст профиля";$("ovpn-text").setCustomValidity("")};
-$("profiledlg").addEventListener("paste",e=>{
-  const t=e.target;
-  if(t.matches("input:not([type=file]), textarea:not(#ovpn-text)"))return;
-  const files=e.clipboardData?.files, value=e.clipboardData?.getData("text/plain");
-  if(files?.length){
-    e.preventDefault();guard(()=>fillProfile(files[0]),$("profileform"));
-  }else if(value&&t!==$("ovpn-text")){
-    e.preventDefault();
-    $("ovpn-text").value=value;$("ovpn-text").dispatchEvent(new Event("input"));
-    $("ovpn-text").focus();
+function setupDrop(key,dialog,extension,maxBytes,acceptText=false){
+  const zone=$(key+"-drop"), picker=$(key+"-file"), selected=$(key+"-selection"), modal=$(dialog);
+  const state={value:null, reset(){
+    this.value=null;picker.value="";selected.hidden=true;selected.textContent="";
+  }};
+  const notify=text=>{selected.hidden=false;selected.textContent=text};
+  const fail=text=>{state.reset();notify(text)};
+  const label=(name,text)=>{state.value=text;notify(name)};
+  async function choose(file){
+    if(!file||!file.name.toLowerCase().endsWith(extension)||file.size===0||file.size>maxBytes){
+      fail("Выбери непустой "+extension+" допустимого размера");return;
+    }
+    try{label(file.name,acceptText?await file.text():file)}catch{fail("Не удалось прочитать файл")}
   }
-});
-for(const type of ["dragenter","dragover","dragleave","drop"]){
-  $("profile-source").addEventListener(type,e=>{
+  function paste(e){
+    if(e.target.matches("input:not([type=file]),textarea"))return;
+    const clip=e.clipboardData, file=clip?.files?.[0], raw=clip?.getData("text/plain");
+    if(file){e.preventDefault();void choose(file);return}
+    if(!raw)return;
     e.preventDefault();
-    $("profile-source").classList.toggle("drag",type==="dragenter"||type==="dragover");
-    if(type==="drop"&&e.dataTransfer?.files?.length)guard(()=>fillProfile(e.dataTransfer.files[0]),$("profileform"));
-  });
+    if(!acceptText){fail("Вставь ZIP как файл или выбери его вручную");return}
+    if(!raw.trim()||new TextEncoder().encode(raw).length>maxBytes){fail("Текст пустой или слишком большой");return}
+    picker.value="";label("Текст профиля из буфера",raw);
+  }
+  picker.onchange=()=>{if(picker.files[0])void choose(picker.files[0])};
+  zone.onclick=()=>picker.click();
+  modal.addEventListener("paste",paste);
+  modal.addEventListener("close",()=>state.reset());
+  for(const type of ["dragenter","dragover","dragleave","drop"]){
+    zone.addEventListener(type,e=>{
+      e.preventDefault();zone.classList.toggle("drag",type==="dragenter"||type==="dragover");
+      if(type==="drop"&&e.dataTransfer?.files?.length)void choose(e.dataTransfer.files[0]);
+    });
+  }
+  return state;
 }
+const profileDrop=setupDrop("ovpn","profiledlg",".ovpn",196608,true);
+const backupDrop=setupDrop("backup","restoredlg",".zip",6*1024*1024+4096);
 const otpInputs=Array.from($("otp-grid").querySelectorAll("input"));
 function fillOtp(text,index){
   const digits=text.replace(/[^0-9]/g,"");
@@ -120,7 +134,7 @@ otpInputs.forEach((input,i)=>{
   });
 });
 $("exportbtn").onclick=()=>openDlg("exportdlg");
-$("restorebtn").onclick=()=>openDlg("restoredlg");
+$("restorebtn").onclick=()=>{openDlg("restoredlg");$("backup-drop").focus()};
 submit("exportform",async f=>{
   const r=await fetch("/api/export",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:f.elements.password.value})});
   if(!r.ok)throw Error((await r.json()).detail??"Экспорт не выполнен");
@@ -138,7 +152,7 @@ function asBase64(file){
   });
 }
 submit("restoreform",async f=>{
-  const archive=f.elements.archive.files[0];
+  const archive=backupDrop.value;
   if(!archive||archive.size>6*1024*1024+4096)throw Error("Выбери ZIP «Тихого порта» до 6 МБ");
   await fetchJson("/api/import",{archive:await asBase64(archive),password:f.elements.password.value});
   $("restoredlg").close();await refresh();

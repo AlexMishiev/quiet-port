@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import unicodedata
 
 INLINE = {"ca","cert","key","tls-auth","tls-crypt","tls-crypt-v2","extra-certs"}
 OPTIONS = set("""client tls-client dev dev-type proto remote nobind persist-key persist-tun
@@ -53,7 +54,9 @@ def normalize(text):
         if not args: continue
         opt, vals = args[0], args[1:]
         if opt not in OPTIONS:
-            raise ValueError("Профиль содержит неподдерживаемую директиву: " + opt[:48])
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,46}", opt):
+                raise ValueError("Некорректная директива в профиле")
+            raise ValueError("Профиль содержит неподдерживаемую директиву: " + opt)
         if opt in {"dev","dev-type"} and vals != ["tun"]:
             raise ValueError("Поддерживается только интерфейс tun")
         if opt == "auth-user-pass" and vals:
@@ -78,7 +81,7 @@ def normalize(text):
 
 
 def quoted(text):
-    if not text or any(ord(x)<32 or ord(x)==127 for x in text):
+    if not text or any(unicodedata.category(x) in {"Cc","Cf","Cs","Zl","Zp"} for x in text):
         raise ValueError("Пустые строки и управляющие символы не разрешены")
     return '"' + text.replace("\\","\\\\").replace('"','\\"') + '"'
 

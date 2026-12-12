@@ -29,3 +29,20 @@ textarea:focus-visible{outline:2px solid #155eeb;outline-offset:2px}
 .otp-grid span{text-align:center;color:#527093;font-weight:700}
 @media(max-width:500px){.shell .quiet{font-size:.72rem;padding:6px}.shell{flex-wrap:wrap}.help-panel{right:0}.otp-grid{gap:4px}}
 @media(prefers-reduced-motion:reduce){.help-panel img{display:none}}
+
+.workspace{align-items:start}
+.list{display:flex;flex-direction:column;max-height:min(366px,max(206px,calc(100dvh - 300px)));overflow-y:auto;overscroll-behavior-y:contain;scrollbar-gutter:stable;scrollbar-width:thin;padding-right:3px}
+.list>*{flex-shrink:0}
+.list:focus-visible{outline:2px solid #155eeb;outline-offset:3px;border-radius:12px}
+.head-actions{flex-wrap:nowrap}
+.help-panel{width:min(405px,calc(100vw - 54px));padding:7px}
+.help-panel img{margin:0;border-radius:9px}
+.help-panel>strong,.help-panel>p{display:none}
+.upload-control{min-width:0}
+.upload-zone{width:100%;text-align:left;white-space:normal;min-height:60px;padding:9px 14px;border:1px dashed #8aadd8;color:#254e84;border-radius:14px;background:linear-gradient(160deg,#f9fcffee,#e6f1ff);display:flex;align-items:center;gap:10px}
+.upload-zone svg{flex:none}.upload-zone strong,.upload-zone small{display:block}
+.upload-zone strong{font-size:.82rem}.upload-zone small,.upload-selection{font-size:.73rem;color:#4b6687;font-weight:500}
+.upload-zone.drag{outline:2px solid #3a8af0;background:#e3f0ff}
+.upload-selection{display:block;padding:4px 4px 0;overflow-wrap:anywhere}
+@media(max-width:735px){.list{max-height:min(330px,43dvh)}}
+@media(prefers-reduced-motion:reduce){.help-panel>strong,.help-panel>p{display:block}}

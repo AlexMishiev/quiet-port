@@ -108,11 +108,20 @@ for mode in ("plain","mfa"):
         try:normalize(old)
         except ValueError:pass
         else:raise AssertionError("unsafe profile accepted")
-    vpn_ids.append(api("/api/profiles",dict(name=mode,config=profile,username="fixture-user",password="fixture-password"))["id"])
+    candidate=dict(name=mode,config=profile,username="fixture-user",password="fixture-password")
+    api("/api/profiles",{**candidate,"username":"fixture-user\nmanagement 0.0.0.0 3333"},422)
+    api("/api/profiles",{**candidate,"config":profile+"\nup /bin/false\n"},400)
+    api("/api/profiles",{**candidate,"script_security":3},422)
+    vpn_ids.append(api("/api/profiles",candidate)["id"])
 assert b"fixture-password" not in json.dumps(request("/api/status")[1]).encode()
 direct={"label":"HTTP direct","port":13380,"target":ip,"target_port":9090,"route":"direct","enabled":True}
+api("/api/rules",{**direct,"target_port":"9090"},422)
+api("/api/rules",{**direct,"target":"127.0.0.1"},422)
+api("/api/rules",{**direct,"route":"direct; exec"},422)
+api("/api/rules",{**direct,"label":"bad\nlabel"},422)
 api("/api/rules",direct)
 api("/api/rules",direct,409)
+api("/api/rules/00000000-0000-0000-0000-000000000001?new=true",{**direct,"port":13389},404)
 assert urlopen("http://gateway:13380/",timeout=4).read().decode()==f"fixture via {ip}"
 print("PASS: admin, origin check, profile validation, direct TCP, duplicate port")
 
