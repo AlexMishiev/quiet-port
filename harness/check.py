@@ -102,10 +102,12 @@ ip=socket.gethostbyname("fixture")
 vpn_ids=[]
 for mode in ("plain","mfa"):
     profile=wait(lambda:urlopen("http://fixture:9090/profile/"+mode,timeout=2).read().decode(),"fixture unavailable")
-    old=profile+"\nup /bin/false\n"
-    try:normalize(old)
-    except ValueError:pass
-    else:raise AssertionError("unsafe profile accepted")
+    assert all(x in normalize(profile) for x in ("server-poll-timeout","dev-type","push-peer-info"))
+    for bad in ("dev-type tap","up /bin/false"):
+        old=profile+"\n"+bad+"\n"
+        try:normalize(old)
+        except ValueError:pass
+        else:raise AssertionError("unsafe profile accepted")
     vpn_ids.append(api("/api/profiles",dict(name=mode,config=profile,username="fixture-user",password="fixture-password"))["id"])
 assert b"fixture-password" not in json.dumps(request("/api/status")[1]).encode()
 direct={"label":"HTTP direct","port":13380,"target":ip,"target_port":9090,"route":"direct","enabled":True}

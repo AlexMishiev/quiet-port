@@ -7,10 +7,10 @@ import re
 import shlex
 
 INLINE = {"ca","cert","key","tls-auth","tls-crypt","tls-crypt-v2","extra-certs"}
-OPTIONS = set("""client tls-client dev proto remote nobind persist-key persist-tun
+OPTIONS = set("""client tls-client dev dev-type proto remote nobind persist-key persist-tun
 remote-cert-tls verify-x509-name x509-username-field auth-user-pass auth-nocache static-challenge
 cipher data-ciphers data-ciphers-fallback auth key-direction tls-version-min tls-version-max
-tls-cipher tls-ciphersuites connect-retry connect-retry-max resolv-retry
+tls-cipher tls-ciphersuites connect-retry connect-retry-max resolv-retry server-poll-timeout connect-timeout push-peer-info
 remote-random remote-random-hostname ping ping-restart ping-exit keepalive
 explicit-exit-notify reneg-sec sndbuf rcvbuf tun-mtu tun-mtu-extra mssfix
 verb mute pull route route-ipv6 route-metric route-delay dhcp-option
@@ -54,8 +54,8 @@ def normalize(text):
         opt, vals = args[0], args[1:]
         if opt not in OPTIONS:
             raise ValueError("Профиль содержит неподдерживаемую директиву: " + opt[:48])
-        if opt == "dev" and vals != ["tun"]:
-            raise ValueError("Поддерживается только dev tun")
+        if opt in {"dev","dev-type"} and vals != ["tun"]:
+            raise ValueError("Поддерживается только интерфейс tun")
         if opt == "auth-user-pass" and vals:
             raise ValueError("Внешний файл паролей в профиле не поддерживается")
         if opt in INLINE:

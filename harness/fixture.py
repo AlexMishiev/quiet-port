@@ -61,7 +61,7 @@ class Echo(BaseHTTPRequestHandler):
         if self.path.startswith("/profile/"):
             mode=self.path.rsplit("/",1)[-1]
             use_mfa=mode=="mfa"
-            body=(f"client\ndev tun\nproto udp\nremote {ip} {11941 if use_mfa else 11940}\nnobind\n"
+            body=(f"client\ndev tun\ndev-type tun\nserver-poll-timeout 8\npush-peer-info\nproto udp\nremote {ip} {11941 if use_mfa else 11940}\nnobind\n"
                "remote-cert-tls server\nverify-x509-name portglass-fixture name\nauth-user-pass\n"
                "data-ciphers AES-256-GCM\n"+('static-challenge "Test code" 0\n' if use_mfa else "")+
                "<ca>\n"+pathlib.Path("ca.pem").read_text()+"</ca>\n").encode()
