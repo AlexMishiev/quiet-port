@@ -1,0 +1,327 @@
+import asyncio
+from contextlib import asynccontextmanager, suppress
+import ipaddress
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import time
+import uuid
+
+from cryptography.exceptions import InvalidTag
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from .vault import Vault
+from .vpn import OpenVPN, normalize, quoted
+
+WEB_PORT = 18480
+PORTS = range(13380, 13390)
+STATIC = Path(__file__).resolve().parents[1] / "static"
+vault = Vault(Path(os.getenv("PORTGLASS_DATA", "/data")) / "vault.enc")
+mutex = asyncio.Lock()
+session = None
+next_attempt = 0
+relays = {}
+peers = {}
+vpn_peers = set()
+vpn = OpenVPN(on_change=lambda: [t.cancel() for t in list(vpn_peers)] if vpn.state != "online" else None)
+
+
+class Secret(BaseModel):
+    password: str = Field(min_length=1,max_length=256)
+    create: bool = False
+
+
+class Profile(BaseModel):
+    name: str = Field(min_length=1,max_length=80)
+    username: str = Field(min_length=1,max_length=256)
+    password: str = Field(min_length=1,max_length=256)
+    config: str = Field(min_length=1,max_length=196608)
+
+
+class Code(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class Rule(BaseModel):
+    label: str = Field(min_length=1,max_length=80)
+    port: int = Field(ge=13380,le=13389)
+    target: str = Field(max_length=45)
+    target_port: int = Field(ge=1,le=65535)
+    route: str = Field(max_length=36)
+    enabled: bool = True
+
+
+async def copy(reader, writer):
+    while data := await reader.read(65536):
+        writer.write(data)
+        await writer.drain()
+    if writer.can_write_eof():
+        writer.write_eof()
+
+
+async def relay(reader, writer, rule):
+    task=asyncio.current_task()
+    use_vpn=rule["route"]!="direct"
+    upstream=None
+    sock=None
+    port=rule["port"]
+    if len(peers)>=64 or (use_vpn and (vpn.profile!=rule["route"] or vpn.state!="online")):
+        writer.close()
+        return
+    peers[task]=port
+    if use_vpn: vpn_peers.add(task)
+    generation=vpn.generation
+    try:
+        sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+        sock.setblocking(False)
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,b"tun0\0" if use_vpn else b"eth0\0")
+        await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(rule["target"],rule["target_port"])),5)
+        if use_vpn and (generation!=vpn.generation or vpn.state!="online" or vpn.profile!=rule["route"]):
+            return
+        src,upstream=await asyncio.open_connection(sock=sock)
+        sock=None
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(copy(reader,upstream))
+            tg.create_task(copy(src,writer))
+    except (OSError,TimeoutError,ExceptionGroup):
+        pass
+    finally:
+        if sock: sock.close()
+        if upstream: upstream.close()
+        writer.close()
+        peers.pop(task,None)
+        vpn_peers.discard(task)
+
+
+async def apply_rules():
+    wanted={r["port"]:r for r in (vault.data or {}).get("rules",{}).values() if r["enabled"]}
+    for port,(srv,rule) in list(relays.items()):
+        if wanted.get(port)!=rule:
+            srv.close()
+            await srv.wait_closed()
+            relays.pop(port)
+            for task, p in list(peers.items()):
+                if p==port: task.cancel()
+    for port, rule in wanted.items():
+        if port not in relays:
+            async def handler(r,w,rule=rule):
+                await relay(r,w,rule)
+            srv=await asyncio.start_server(handler,"0.0.0.0",port,limit=65536)
+            relays[port]=(srv,rule)
+
+
+@asynccontextmanager
+async def lifecycle(_):
+    os.umask(0o077)
+    yield
+    vault.lock()
+    await apply_rules()
+    await vpn.stop()
+
+
+app = FastAPI(lifespan=lifecycle,docs_url=None,openapi_url=None,redoc_url=None)
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    host=request.headers.get("host","").lower()
+    allowed={f"127.0.0.1:{WEB_PORT}",f"localhost:{WEB_PORT}"}
+    if request.url.path=="/health":
+        allowed.add("127.0.0.1:8080")
+    if host not in allowed:
+        return JSONResponse({"detail":"Открой локальный адрес"},403)
+    if request.method not in {"GET","HEAD"}:
+        if request.headers.get("origin") != "http://"+host:
+            return JSONResponse({"detail":"Недопустимый источник запроса"},403)
+        length=request.headers.get("content-length","")
+        if not length.isascii() or not length.isdigit() or len(length)>6 or int(length)>260000:
+            return JSONResponse({"detail":"Некорректный размер запроса"},413)
+        if request.headers.get("content-type","").split(";")[0]!="application/json":
+            return JSONResponse({"detail":"Ожидается JSON"},415)
+    response=await call_next(request)
+    response.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
+        "Referrer-Policy":"no-referrer","Content-Security-Policy":
+        "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"})
+    return response
+
+
+@app.exception_handler(422)
+async def invalid(_request, _error):
+    return JSONResponse({"detail":"Проверь обязательные поля и формат значений"},422)
+
+
+def authorized(request):
+    token=request.cookies.get("portglass","")
+    return session and token and secrets.compare_digest(token,session) and vault.data is not None
+
+
+def require(request):
+    if not authorized(request):
+        raise HTTPException(401,"Хранилище заблокировано")
+
+
+@app.get("/health")
+def health(): return {"ok":True}
+
+
+@app.get("/")
+def root(): return FileResponse(STATIC/"index.html")
+
+
+@app.get("/assets/{name}")
+def asset(name: str):
+    if name not in {"ui.css","ui.js"}: raise HTTPException(404)
+    return FileResponse(STATIC/name)
+
+
+@app.get("/api/status")
+async def status(request: Request):
+    base={"initialized":vault.path.exists(),"unlocked":bool(authorized(request))}
+    if base["unlocked"]:
+        base.update({"vpn":{"state":vpn.state,"profile":vpn.profile},
+          "ports":list(PORTS),
+          "profiles":[{"id":k,"name":p["name"]} for k,p in vault.data["profiles"].items()],
+          "rules":list(vault.data["rules"].values())})
+    return base
+
+
+@app.post("/api/unlock")
+async def unlock(details: Secret, request: Request, response: Response):
+    global session, next_attempt
+    async with mutex:
+        if authorized(request): return {"ok":True}
+        if time.monotonic()<next_attempt:
+            raise HTTPException(429,"Повтори через пару секунд")
+        next_attempt=time.monotonic()+2
+        try:
+            await asyncio.to_thread(vault.unlock,details.password,details.create)
+            await apply_rules()
+        except InvalidTag:
+            raise HTTPException(401,"Неверный мастер-пароль")
+        except ValueError as exc:
+            raise HTTPException(400,str(exc))
+        except OSError:
+            vault.lock()
+            await apply_rules()
+            raise HTTPException(409,"Не удалось открыть хранилище или запустить правила")
+        session=secrets.token_urlsafe(48)
+        response.set_cookie("portglass",session,httponly=True,samesite="strict",path="/")
+    return {"ok":True}
+
+
+@app.post("/api/lock")
+async def lock(request: Request,response: Response):
+    global session
+    async with mutex:
+        require(request)
+        session=None
+        vault.lock()
+        await apply_rules()
+        await vpn.stop()
+        response.delete_cookie("portglass")
+    return {"ok":True}
+
+
+@app.post("/api/profiles")
+async def create_profile(request: Request, details: Profile):
+    async with mutex:
+        require(request)
+        try:
+            normalize(details.config)
+            quoted(details.username)
+            quoted(details.password)
+        except ValueError as exc: raise HTTPException(400,str(exc))
+        key=str(uuid.uuid4())
+        vault.data["profiles"][key]=details.model_dump()
+        vault.save()
+    return {"id":key}
+
+
+@app.post("/api/profiles/{key}/delete")
+async def delete_profile(request: Request,key: str):
+    async with mutex:
+        require(request)
+        if key not in vault.data["profiles"]: raise HTTPException(404)
+        if any(r["route"]==key for r in vault.data["rules"].values()):
+            raise HTTPException(409,"Сначала удали правила, использующие этот профиль")
+        if vpn.profile==key: await vpn.stop()
+        vault.data["profiles"].pop(key)
+        vault.save()
+    return {"ok":True}
+
+
+@app.post("/api/profiles/{key}/connect")
+async def connect(request: Request,key: str):
+    async with mutex:
+        require(request)
+        p=vault.data["profiles"].get(key)
+        if not p: raise HTTPException(404)
+        try: await vpn.start(key,p)
+        except ValueError as exc: raise HTTPException(400,str(exc))
+    return {"ok":True}
+
+
+@app.post("/api/vpn/disconnect")
+async def disconnect(request: Request):
+    async with mutex:
+        require(request)
+        await vpn.stop()
+    return {"ok":True}
+
+
+@app.post("/api/vpn/otp")
+async def otp(request: Request,details: Code):
+    async with mutex:
+        require(request)
+        try: await vpn.otp(details.code)
+        except (ValueError,OSError): raise HTTPException(409,"Запрос кода уже недействителен")
+    return {"ok":True}
+
+
+@app.post("/api/rules")
+async def new_rule(request: Request,rule: Rule):
+    return await save_rule(request,str(uuid.uuid4()),rule,True)
+
+
+@app.post("/api/rules/{key}")
+async def save_rule(request: Request,key: str,rule: Rule,new=False):
+    async with mutex:
+        require(request)
+        try:
+            dest=ipaddress.IPv4Address(rule.target)
+            if dest.is_unspecified or dest.is_multicast or dest.is_loopback or dest.is_link_local or dest.is_reserved:
+                raise ValueError()
+        except ValueError: raise HTTPException(400,"Укажи обычный IPv4-адрес назначения")
+        if rule.route!="direct" and rule.route not in vault.data["profiles"]:
+            raise HTTPException(404,"Профиль VPN не найден")
+        rules=vault.data["rules"]
+        old=rules.get(key)
+        if not (new and old is None or not new and old is not None):
+            raise HTTPException(404)
+        if any(k!=key and r["port"]==rule.port for k,r in rules.items()):
+            raise HTTPException(409,"Этот локальный порт уже занят правилом")
+        rules[key]={"id":key,**rule.model_dump()}
+        try:
+            await apply_rules()
+            vault.save()
+        except OSError:
+            if old is None: rules.pop(key)
+            else: rules[key]=old
+            await apply_rules()
+            raise HTTPException(409,"Не удалось применить правило")
+    return {"id":key}
+
+
+@app.post("/api/rules/{key}/delete")
+async def delete_rule(request: Request,key: str):
+    async with mutex:
+        require(request)
+        if key not in vault.data["rules"]: raise HTTPException(404)
+        vault.data["rules"].pop(key)
+        await apply_rules()
+        vault.save()
+    return {"ok":True}

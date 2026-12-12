@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.ovpn
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.enc
+vault/
+data/

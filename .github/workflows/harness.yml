@@ -1,0 +1,21 @@
+name: Integration harness
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare TUN
+        run: |
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+      - run: docker compose config --quiet
+      - run: docker compose build gateway
+      - run: docker compose -f compose.harness.yaml up --abort-on-container-exit --exit-code-from check
+      - if: always()
+        run: docker compose -f compose.harness.yaml down

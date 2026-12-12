@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!requirements.txt
+!portglass
+!portglass/**
+!static
+!static/**

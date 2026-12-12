@@ -1,0 +1,26 @@
+name: quiet-port
+services:
+  gateway:
+    build: .
+    image: portglass:local
+    ports:
+      - "127.0.0.1:18480:8080/tcp"
+      - "127.0.0.1:13380-13389:13380-13389/tcp"
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /run/portglass:rw,nosuid,nodev,noexec,mode=0700,size=8m
+      - /tmp:rw,nosuid,nodev,noexec,size=8m
+    volumes:
+      - vault:/data
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=2)"]
+      interval: 6s
+      timeout: 3s
+      retries: 5
+volumes:
+  vault: {}

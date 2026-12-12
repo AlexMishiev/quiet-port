@@ -1,0 +1,146 @@
+import asyncio
+import base64
+import http.client
+import json
+import socket
+import time
+from urllib.request import urlopen
+import sys
+from pathlib import Path
+
+sys.path.insert(0,"/app")
+from portglass.vpn import OpenVPN, normalize
+
+from cryptography.exceptions import InvalidTag
+from portglass.vault import Vault
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as d:
+    disk=Path(d)/"vault.enc"
+    v=Vault(disk)
+    v.unlock("fixture-master-key",create=True)
+    v.data["profiles"]["sample"]={"password":"unique-fixture-password","config":"synthetic-profile-contents"}
+    v.save()
+    persisted=disk.read_bytes()
+    assert b"unique-fixture-password" not in persisted and b"synthetic-profile-contents" not in persisted
+    v.lock()
+    for bad in (persisted,persisted[:-1]+bytes([persisted[-1]^1])):
+        disk.write_bytes(bad)
+        try:v.unlock("wrong-master-key" if bad==persisted else "fixture-master-key")
+        except InvalidTag:pass
+        else:raise AssertionError("vault accepted wrong key or tampered ciphertext")
+    disk.write_bytes(persisted)
+    v.unlock("fixture-master-key")
+    assert v.data["profiles"]["sample"]["password"]=="unique-fixture-password"
+print("PASS: vault ciphertext, wrong password and integrity")
+
+async def simulated_challenge():
+    vpn=OpenVPN()
+    sent=[]
+    async def record(*lines): sent.extend(lines)
+    vpn.send=record
+    p={"username":"fixture-user","password":"fixture-password"}
+    await vpn.line(">PASSWORD:Need 'Auth' username/password",p)
+    assert sent[-1]=='password "Auth" "fixture-password"'
+    u=base64.b64encode(b"fixture-user").decode()
+    await vpn.line(f">PASSWORD:Verification Failed: 'Auth' ['CRV1:R,E:session-value:{u}:code?']",p)
+    assert vpn.state=="otp"
+    await vpn.otp("123456")
+    assert sent[-1]=='password "Auth" "CRV1::session-value::123456"'
+    assert vpn.challenge is None
+
+asyncio.run(simulated_challenge())
+print("PASS: ordinary and dynamic challenge management transcripts")
+host="127.0.0.1:18480"
+cookie=None
+
+def request(path,body=None,origin=True):
+    global cookie
+    c=http.client.HTTPConnection("gateway",8080,timeout=5)
+    headers={"Host":host}
+    if cookie:headers["Cookie"]=cookie
+    if body is not None:
+        headers["Content-Type"]="application/json"
+        if origin:headers["Origin"]="http://"+host
+    try:
+        c.request("GET" if body is None else "POST",path,json.dumps(body) if body is not None else None,headers)
+        r=c.getresponse()
+        if r.getheader("Set-Cookie"):cookie=r.getheader("Set-Cookie").split(";",1)[0]
+        data=r.read()
+        return r.status,json.loads(data) if "json" in r.getheader("Content-Type","") else data
+    finally:c.close()
+
+def wait(call, description, seconds=25):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        try:
+            value=call()
+            if value:return value
+        except (OSError, http.client.HTTPException):pass
+        time.sleep(.25)
+    raise AssertionError(description)
+
+def state(name):
+    code, data=request("/api/status")
+    if code==200:
+        actual=data.get("vpn",{}).get("state")
+        if actual in {"error","unsupported","auth_failed"} and actual!=name:
+            raise AssertionError(f"VPN expected {name!r}; got {actual!r}")
+        return actual==name
+
+def api(path,data, expected=200):
+    status,value=request(path,data)
+    assert status==expected,(path,status,value)
+    return value
+
+wait(lambda:request("/health")[0]==200,"gateway unavailable")
+assert "Локальный шлюз" in request("/")[1].decode()
+assert request("/api/profiles",{},False)[0]==403
+assert request("/api/status")[1]=={"initialized":False,"unlocked":False}
+api("/api/unlock",{"password":"fixture-master-2026","create":True})
+ip=socket.gethostbyname("fixture")
+vpn_ids=[]
+for mode in ("plain","mfa"):
+    profile=wait(lambda:urlopen("http://fixture:9090/profile/"+mode,timeout=2).read().decode(),"fixture unavailable")
+    old=profile+"\nup /bin/false\n"
+    try:normalize(old)
+    except ValueError:pass
+    else:raise AssertionError("unsafe profile accepted")
+    vpn_ids.append(api("/api/profiles",dict(name=mode,config=profile,username="fixture-user",password="fixture-password"))["id"])
+assert b"fixture-password" not in json.dumps(request("/api/status")[1]).encode()
+direct={"label":"HTTP direct","port":13380,"target":ip,"target_port":9090,"route":"direct","enabled":True}
+api("/api/rules",direct)
+api("/api/rules",direct,409)
+assert urlopen("http://gateway:13380/",timeout=4).read().decode()==f"fixture via {ip}"
+print("PASS: admin, origin check, profile validation, direct TCP, duplicate port")
+
+for i,key in enumerate(vpn_ids):
+    port=13381+i
+    api("/api/rules",{"label":"inside tunnel","port":port,"target":f"10.212.{240+i}.1","target_port":9090,"route":key,"enabled":True})
+    api("/api/profiles/"+key+"/connect",{})
+    if i:
+        wait(lambda:state("otp"),"static challenge not presented")
+        api("/api/vpn/otp",{"code":"123456"})
+    wait(lambda:state("online"),"VPN did not come up")
+    assert urlopen(f"http://gateway:{port}/",timeout=5).read().decode()==f"fixture via 10.212.{240+i}.1"
+    if i:
+        # The old rule must not work through this different tunnel.
+        try:urlopen("http://gateway:13381/",timeout=3).read()
+        except (OSError,http.client.HTTPException):pass
+        else:raise AssertionError("rule crossed profiles")
+    api("/api/vpn/disconnect",{})
+    try:urlopen(f"http://gateway:{port}/",timeout=3).read()
+    except (OSError,http.client.HTTPException):pass
+    else:raise AssertionError("VPN rule did not fail closed")
+    print("PASS: real OpenVPN with "+("six-digit challenge" if i else "user/password only")+", tunneled TCP and disconnect")
+
+api("/api/lock",{})
+assert request("/api/status")[1]["unlocked"] is False
+try:urlopen("http://gateway:13380/",timeout=2).read()
+except (OSError,http.client.HTTPException):pass
+else:raise AssertionError("locked gateway left a direct port open")
+time.sleep(2.1)
+api("/api/unlock",{"password":"fixture-master-2026"})
+assert len(request("/api/status")[1]["profiles"])==2
+assert urlopen("http://gateway:13380/",timeout=4).read()
+print("PASS: lock closes listeners; encrypted state restores on unlock")

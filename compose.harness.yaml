@@ -1,0 +1,31 @@
+name: portglass-harness
+x-common: &common
+  image: portglass:local
+  volumes:
+    - ./harness:/harness:ro
+  networks: [lab]
+services:
+  gateway:
+    <<: *common
+    environment:
+      PORTGLASS_DATA: /test-data
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: [/dev/net/tun:/dev/net/tun]
+    tmpfs:
+      - /test-data:mode=0700,size=8m
+      - /run/portglass:mode=0700,size=8m
+  fixture:
+    <<: *common
+    command: [python, /harness/fixture.py]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    tmpfs: [/tmp:mode=0700,size=8m]
+  check:
+    <<: *common
+    command: [python, /harness/check.py]
+    depends_on: [gateway, fixture]
+networks:
+  lab:
+    internal: true

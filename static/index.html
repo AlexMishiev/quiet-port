@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тихий порт · Локальный шлюз</title>
+<link rel="stylesheet" href="/assets/ui.css">
+<script defer src="/assets/ui.js"></script>
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+<main>
+<header class="shell"><div class="brand"><span class="mark" aria-hidden="true">◈</span><div><strong>Тихий порт</strong><small>Локальный сетевой шлюз</small></div></div><span class="network"><i></i> Только этот ПК</span><button class="quiet lock" type="button" id="lock" hidden>Заблокировать</button></header>
+<section class="intro"><span class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</span><h1>Подключения</h1><p>Профили VPN и проброс портов. Всё работает внутри Docker.</p></section>
+<div role="status" aria-live="polite" id="notice" hidden></div>
+<section class="card glass unlock" id="locked" hidden>
+<span class="tile" aria-hidden="true">⌾</span><h2 id="locktitle">Хранилище</h2><p id="locktext">Загрузка…</p>
+<form id="unlock"><label>Мастер-пароль<input autofocus required maxlength="256" type="password" name="password" autocomplete="current-password"></label><button class="primary" id="unlockbtn">Разблокировать</button></form>
+</section>
+<div class="workspace" id="workspace" hidden>
+<section class="card glass"><div class="card-head"><div><span class="eyebrow">СЕТЬ</span><h2>Подключения VPN</h2></div><button class="quiet" type="button" id="addprofile">＋ Профиль</button></div><div class="status" id="vpnstatus" aria-live="polite"></div><div class="list" id="profiles"></div></section>
+<section class="card glass"><div class="card-head"><div><span class="eyebrow">TCP-ПРОБРОС</span><h2>Локальные порты</h2></div><button class="quiet" type="button" id="addrule">＋ Правило</button></div><p>Диапазон <code>13380–13389</code>. Правила VPN не переходят на прямой маршрут.</p><div class="list" id="rules"></div></section>
+</div>
+<footer>ТИХИЙ ПОРТ <span>·</span> VPN, ключи и правила хранятся в Docker <span>·</span> <code>127.0.0.1</code></footer>
+</main>
+<dialog id="profiledlg"><form id="profileform">
+<div class="dialog-head"><h2>Добавить VPN</h2><button class="quiet close" type="button" aria-label="Закрыть">×</button></div>
+<label>Название<input required name="name" maxlength="80" placeholder="Мой рабочий VPN"></label>
+<label>Профиль OpenVPN<input required type="file" accept=".ovpn" name="file"></label>
+<label>Логин<input required name="username" maxlength="256" autocomplete="off"></label>
+<label>Пароль<input required type="password" name="password" maxlength="256" autocomplete="off"></label>
+<p class="help">Вводишь один раз. Если VPN попросит код, появится отдельное окно.</p>
+<button class="primary">Сохранить профиль</button></form></dialog>
+<dialog id="ruledlg"><form id="ruleform">
+<div class="dialog-head"><h2 id="ruletitle">Правило проброса</h2><button class="quiet close" type="button" aria-label="Закрыть">×</button></div>
+<label>Название<input required name="label" maxlength="80" placeholder="Рабочий стол"></label>
+<label>Подключение<select name="route"></select></label>
+<div class="fields"><label>Локальный порт<select name="port"></select></label><label>Порт назначения<input required name="target_port" type="number" min="1" max="65535" value="3389"></label></div>
+<label>IPv4 назначения<input required name="target" maxlength="15" placeholder="192.168.10.50"></label>
+<label class="check"><input name="enabled" type="checkbox" checked> Включить правило</label>
+<button class="primary">Сохранить правило</button></form></dialog>
+<dialog id="otpdlg"><form id="otpform"><div class="dialog-head"><h2>Одноразовый код</h2><button class="quiet close" type="button" aria-label="Закрыть">×</button></div>
+<p>OpenVPN запросил код. Он не сохраняется.</p><label>Шесть цифр<input required pattern="[0-9]{6}" maxlength="6" inputmode="numeric" autocomplete="one-time-code" name="code"></label>
+<button class="primary">Подтвердить</button></form></dialog>
+</body>
+</html>
