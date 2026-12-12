@@ -10,6 +10,7 @@ services:
     environment:
       PORTGLASS_DATA: /test-data
       PORTGLASS_PORT_SETTINGS: /test-ports
+      QUIET_PORT_PROJECT_DIR: 'C:\Test Projects\Quiet Port'
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, NET_RAW]
     devices: [/dev/net/tun:/dev/net/tun]

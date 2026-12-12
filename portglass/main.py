@@ -294,6 +294,7 @@ def snapshot(request):
           "ports":list(PORTS),"desired_ports":list(desired),"port_settings_error":settings_error,
           "port_bindings":ACTIVE_BINDINGS,"desired_bindings":desired_bindings,
           "ports_configured":os.getenv("QUIET_PORT_ACTIVE_PORTS") is not None,
+          "project_dir":os.getenv("QUIET_PORT_PROJECT_DIR") or None,
           "profiles":[{"id":k,"name":p["name"]} for k,p in vault.data["profiles"].items()],
           "rules":[{**r,"protocol":rule_key(r)[0]} for r in vault.data["rules"].values()]})
     return base

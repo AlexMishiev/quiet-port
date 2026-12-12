@@ -115,6 +115,7 @@ assert "Локальный шлюз" in request("/")[1].decode()
 assert request("/api/profiles",{},False)[0]==403
 assert request("/api/status")[1]=={"initialized":False,"unlocked":False}
 api("/api/unlock",{"password":"fixture-master-2026","create":True})
+assert request("/api/status")[1]["project_dir"]==r"C:\Test Projects\Quiet Port"
 ip=socket.gethostbyname("fixture")
 vpn_ids=[]
 for mode in ("plain","mfa"):
@@ -157,6 +158,7 @@ feed=events.getresponse()
 assert feed.status==200 and feed.getheader("Content-Type").startswith("text/event-stream")
 before=next_sse(feed)
 assert before["unlocked"] and 14443 not in before["ports"]
+assert before["project_dir"]==r"C:\Test Projects\Quiet Port"
 api("/api/ports",{"ports":[14443]},409)
 api("/api/ports",{"ports":[18480]},400)
 api("/api/ports",{"ports":[14443,14443]},400)
@@ -256,6 +258,7 @@ assert request("/api/status",service="restored")[1]["initialized"] is False
 time.sleep(2.1)
 assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==200
 new=request("/api/status",service="restored")[1]
+assert new["project_dir"] is None
 assert {p["name"] for p in new["profiles"]}=={"plain","mfa"}
 assert len(new["rules"])==6 and new["vpn"]["state"]=="offline"
 assert sum(x["protocol"]=="udp" for x in new["rules"])==3

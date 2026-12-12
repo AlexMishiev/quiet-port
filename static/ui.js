@@ -277,6 +277,8 @@ function stylizeSelect(select,index){
 Array.from(document.querySelectorAll("#ruleform select")).forEach(stylizeSelect);
 
 function renderPortInfo(){
+  $("project-location").hidden=!current.project_dir;
+  $("project-dir").textContent=current.project_dir??"";
   const p=current.ports??[], desired=current.desired_ports??p;
   const pending=JSON.stringify(p)!==JSON.stringify(desired)||desired.some(port=>(current.desired_bindings?.[port]??"127.0.0.1")!==(current.port_bindings?.[port]??"127.0.0.1"));
   $("port-apply-command").textContent=current.ports_configured

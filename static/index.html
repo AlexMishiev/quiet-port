@@ -62,7 +62,7 @@
 <div class="public-warning" id="public-warning" hidden><p><strong>Доступ с других устройств.</strong> Проверь, кому разрешён доступ. Админка останется на 127.0.0.1:18480.</p><label class="check"><input id="confirm-external" type="checkbox"> Разрешить внешнюю привязку выбранных портов</label></div>
 <div class="port-chips" id="port-chips" aria-label="Будущие локальные порты"></div>
 <p class="help" id="port-info" aria-live="polite"></p>
-<div class="port-command"><strong>Применить без пересборки</strong><p>В каталоге проекта выполни:</p><code id="port-apply-command">docker compose up -d --no-build</code><p>Docker пересоздаст контейнер. VPN отключится; данные сохранятся. Кнопка Restart в Docker Desktop новые порты не применяет.</p></div>
+<div class="port-command"><strong>Применить без пересборки</strong><p id="project-location" hidden>Папка проекта на компьютере: <code id="project-dir"></code></p><p>В каталоге проекта выполни:</p><code id="port-apply-command">docker compose up -d --no-build</code><p>Docker пересоздаст контейнер. VPN отключится; данные сохранятся. Кнопка Restart в Docker Desktop новые порты не применяет.</p></div>
 <button class="primary">Сохранить список</button></form></dialog>
 </body>
 </html>
