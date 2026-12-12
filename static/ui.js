@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let current={}, editing=null, stream=null, draftPorts=[];
+let current={}, editing=null, stream=null, draftPorts=[], draftBindings={};
 const messages={offline:"VPN отключён",connecting:"Подключение…",online:"VPN подключён",otp:"Ожидается одноразовый код",auth_failed:"VPN отклонил логин, пароль или код",unsupported:"Этот способ входа не поддерживается. Нужен профиль OpenVPN с обычным входом или шестизначным кодом.",error:"VPN не подключился. Проверь доступность сервера и совместимость профиля."};
 function el(tag,text,cls){const x=document.createElement(tag);if(text)x.textContent=text;if(cls)x.className=cls;return x}
 function button(text,fn){const b=el("button",text,"quiet");b.type="button";b.onclick=()=>guard(fn);return b}
@@ -63,10 +63,10 @@ function renderStatus(next){
       if(!active)items.push(button("Удалить",async()=>{if(confirm("Удалить профиль?"))await action("/api/profiles/"+p.id+"/delete")()}));
       return row(p.name,active?messages[v.state]:"OpenVPN",items);
     }),"Пока нет VPN. Прямые правила можно настроить и без него.");
-    list("rules",JSON.stringify([current.rules,current.profiles,v]),()=>current.rules.map(r=>{
+    list("rules",JSON.stringify([current.rules,current.profiles,current.port_bindings,v]),()=>current.rules.map(r=>{
       const route=r.route==="direct"?"напрямую":current.profiles.find(p=>p.id===r.route)?.name??"VPN";
       const status=!current.ports.includes(r.port)?"порт не опубликован":!r.enabled?"выключено":r.route==="direct"||v.profile===r.route&&v.state==="online"?"включено":"ждёт VPN";
-      return row(r.label,(r.protocol??"tcp").toUpperCase()+" · 127.0.0.1:"+r.port+" → "+r.target+":"+r.target_port+" · "+route+" · "+status,[button("Изменить",async()=>showRule(r)),button("Удалить",async()=>{if(confirm("Удалить правило?"))await action("/api/rules/"+r.id+"/delete")()})]);
+      return row(r.label,(r.protocol??"tcp").toUpperCase()+" · "+(current.port_bindings?.[r.port]??"127.0.0.1")+":"+r.port+" → "+r.target+":"+r.target_port+" · "+route+" · "+status,[button("Изменить",async()=>showRule(r)),button("Удалить",async()=>{if(confirm("Удалить правило?"))await action("/api/rules/"+r.id+"/delete")()})]);
     }),"Добавь правило. Например, локальный 13389 → Windows-ВМ:3389.");
     if(v.state==="otp"&&renderStatus.previous!==v.state&&!$("profiledlg").open&&!$("ruledlg").open){$("otpform").reset();openDlg("otpdlg")}
     if(v.state!=="otp"&&$("otpdlg").open)$("otpdlg").close();
@@ -197,9 +197,10 @@ for(const b of document.querySelectorAll(".help-icon")){
 }
 const selects=new Map();
 function stylizeSelect(select,index){
+  if(typeof HTMLElement.prototype.showPopover!=="function")return;
   const wrap=el("div","","select-mirror"), trigger=el("button","","select-trigger"), label=el("span"), chevron=el("span","⌄","chevron");
   const menu=el("div","","select-menu");
-  menu.id="select-menu-"+index;menu.hidden=true;menu.setAttribute("role","listbox");
+  menu.id="select-menu-"+index;menu.setAttribute("popover","manual");menu.setAttribute("role","listbox");
   const name=select.closest("label").firstChild.textContent.trim();
   trigger.type="button";trigger.setAttribute("aria-haspopup","listbox");trigger.setAttribute("aria-expanded","false");trigger.setAttribute("aria-controls",menu.id);
   menu.setAttribute("aria-label",name);chevron.setAttribute("aria-hidden","true");
@@ -216,31 +217,59 @@ function stylizeSelect(select,index){
       return choice;
     }));
   }
-  function close(focus=false){menu.hidden=true;trigger.setAttribute("aria-expanded","false");if(focus)trigger.focus()}
+  const opened=()=>menu.matches(":popover-open");
+  function focusChoice(node){
+    if(!node)return;
+    node.focus({preventScroll:true});
+    const top=node.offsetTop, bottom=top+node.offsetHeight;
+    if(top<menu.scrollTop)menu.scrollTop=top;
+    else if(bottom>menu.scrollTop+menu.clientHeight)menu.scrollTop=bottom-menu.clientHeight;
+  }
+  function position(){
+    if(!opened())return;
+    const r=trigger.getBoundingClientRect(), margin=8, gap=5;
+    const below=innerHeight-r.bottom-gap-margin, above=r.top-gap-margin;
+    const up=below<Math.min(menu.scrollHeight,220)&&above>below;
+    const height=Math.min(240,Math.max(28,up?above:below));
+    const width=Math.min(Math.max(r.width,95),innerWidth-2*margin);
+    menu.style.width=width+"px";
+    menu.style.left=Math.min(Math.max(margin,r.left),innerWidth-width-margin)+"px";
+    menu.style.maxHeight=height+"px";
+    menu.style.top=up?Math.max(margin,r.top-gap-menu.offsetHeight)+"px":r.bottom+gap+"px";
+  }
+  function close(focus=false){
+    if(opened())menu.hidePopover();
+    trigger.setAttribute("aria-expanded","false");
+    if(focus)trigger.focus({preventScroll:true});
+  }
   function open(){
     for(const other of selects.values())if(other.close!==close)other.close();
-    sync();menu.hidden=false;
-    const rect=trigger.getBoundingClientRect();
-    menu.classList.toggle("up",innerHeight-rect.bottom<Math.min(menu.scrollHeight,220)+12&&rect.top>rect.bottom-rect.top);
+    sync();
+    menu.showPopover();
+    position();
     trigger.setAttribute("aria-expanded","true");
-    (menu.querySelector('[aria-selected="true"]:not(:disabled)')??menu.querySelector("button:not(:disabled)"))?.focus();
+    focusChoice(menu.querySelector('[aria-selected="true"]:not(:disabled)')??menu.querySelector("button:not(:disabled)"));
   }
-  trigger.onclick=()=>menu.hidden?open():close(true);
+  trigger.onclick=()=>opened()?close(true):open();
   trigger.addEventListener("keydown",e=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();open()}});
   wrap.addEventListener("keydown",e=>{
-    if(menu.hidden)return;
+    if(!opened())return;
     if(e.key==="Escape"){e.preventDefault();e.stopPropagation();close(true);return}
     if(e.key==="Tab"){close();return}
     const choices=Array.from(menu.querySelectorAll("button:not(:disabled)"));
+    if(!choices.length)return;
     let n=choices.indexOf(document.activeElement);
     if(e.key==="ArrowDown")n=(n+1)%choices.length;
     else if(e.key==="ArrowUp")n=(n-1+choices.length)%choices.length;
     else if(e.key==="Home")n=0;
     else if(e.key==="End")n=choices.length-1;
     else return;
-    e.preventDefault();choices[n]?.focus();
+    e.preventDefault();focusChoice(choices[n]);
   });
   document.addEventListener("pointerdown",e=>{if(!wrap.contains(e.target))close()});
+  window.addEventListener("resize",position);
+  select.closest("dialog")?.addEventListener("scroll",position,{passive:true});
+  select.closest("dialog")?.addEventListener("close",()=>close());
   select.addEventListener("change",sync);
   new MutationObserver(sync).observe(select,{childList:true,subtree:true});
   selects.set(select,{sync,close});sync();
@@ -249,7 +278,7 @@ Array.from(document.querySelectorAll("#ruleform select")).forEach(stylizeSelect)
 
 function renderPortInfo(){
   const p=current.ports??[], desired=current.desired_ports??p;
-  const pending=JSON.stringify(p)!==JSON.stringify(desired);
+  const pending=JSON.stringify(p)!==JSON.stringify(desired)||desired.some(port=>(current.desired_bindings?.[port]??"127.0.0.1")!==(current.port_bindings?.[port]??"127.0.0.1"));
   $("port-apply-command").textContent=current.ports_configured
     ?"docker compose up -d --no-build":"docker compose -f compose.yaml -f .runtime/ports.compose.yaml up -d --no-build";
   $("port-info").textContent="Опубликовано сейчас: "+(p.join(", ")||"нет")+
@@ -258,28 +287,42 @@ function renderPortInfo(){
 }
 function renderDraft(){
   $("port-chips").replaceChildren(...draftPorts.map(p=>{
-    const chip=el("span",String(p),"port-chip");
-    const b=el("button","×");b.type="button";b.setAttribute("aria-label","Убрать порт "+p);
-    b.onclick=()=>{draftPorts=draftPorts.filter(x=>x!==p);renderDraft()};
-    chip.append(b);return chip;
+    const chip=el("span","","port-chip");
+    const address=draftBindings[p]??"127.0.0.1";
+    const edit=el("button",address==="127.0.0.1"?String(p):p+" · "+address);
+    edit.type="button";edit.setAttribute("aria-label","Изменить привязку порта "+p);
+    edit.onclick=()=>{$("port-entry").value=p;$("port-bind").value=address;$("port-bind").focus()};
+    const remove=el("button","×");remove.type="button";remove.setAttribute("aria-label","Убрать порт "+p);
+    remove.onclick=()=>{draftPorts=draftPorts.filter(x=>x!==p);delete draftBindings[p];renderDraft()};
+    chip.append(edit,remove);return chip;
   }));
   if(!draftPorts.length)$("port-chips").append(el("span","Нет опубликованных портов для правил","help"));
+  const expansion=draftPorts.some(p=>draftBindings[p]!=="127.0.0.1"&&draftBindings[p]!==current.desired_bindings?.[p]);
+  $("public-warning").hidden=!expansion;
+  if(!expansion)$("confirm-external").checked=false;
   renderPortInfo();
 }
 function addPort(){
-  const input=$("port-entry"), port=Number(input.value);
+  const input=$("port-entry"), port=Number(input.value), addr=$("port-bind").value.trim();
   if(!Number.isInteger(port)||port<1024||port>65535||[8080,18480].includes(port))throw Error("Укажи порт 1024–65535, кроме 8080 и 18480");
-  if(draftPorts.includes(port))throw Error("Этот порт уже есть в списке");
-  if(draftPorts.length>=64)throw Error("Можно указать до 64 портов");
-  draftPorts.push(port);draftPorts.sort((a,b)=>a-b);input.value="";renderDraft();input.focus();
+  const octets=addr.split(".");
+  if(octets.length!==4||octets.some(x=>! /^(0|[1-9][0-9]{0,2})$/.test(x)||Number(x)>255))throw Error("Укажи IPv4: например, 127.0.0.1 или IPv4 интерфейса Windows. CIDR не поддерживается");
+  if(addr!=="0.0.0.0"&&addr!=="127.0.0.1"&&(Number(octets[0])===127||Number(octets[0])>=224))throw Error("Этот IPv4 нельзя использовать для привязки");
+  if(!draftPorts.includes(port)){
+    if(draftPorts.length>=64)throw Error("Можно указать до 64 портов");
+    draftPorts.push(port);draftPorts.sort((a,b)=>a-b);
+  }
+  draftBindings[port]=addr;$("confirm-external").checked=false;
+  input.value="";$("port-bind").value="127.0.0.1";renderDraft();input.focus();
 }
 $("portsbtn").onclick=()=>{
   draftPorts=[...(current.desired_ports??current.ports??[])];
+  draftBindings=Object.fromEntries(draftPorts.map(p=>[p,current.desired_bindings?.[p]??"127.0.0.1"]));
   $("portsform").reset();renderDraft();openDlg("portsdlg");
 };
 $("port-add").onclick=()=>guard(async()=>addPort(),$("portsform"));
-$("port-entry").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();guard(async()=>addPort(),$("portsform"))}});
+for(const id of ["port-entry","port-bind"])$(id).addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();guard(async()=>addPort(),$("portsform"))}});
 submit("portsform",async()=>{
-  await fetchJson("/api/ports",{ports:draftPorts});
+  await fetchJson("/api/ports",{ports:draftPorts,bindings:draftBindings,confirm_external:$("confirm-external").checked});
 });
 connectEvents();

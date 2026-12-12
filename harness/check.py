@@ -16,6 +16,10 @@ from portglass.ports import render
 assert 'ports: !override' in render([14443])
 assert '"127.0.0.1:14443:14443/udp"' in render([14443])
 assert '13380:13380' not in render([14443])
+mixed=render([14443,14444],{"14443":"192.0.2.55","14444":"0.0.0.0"})
+assert '"192.0.2.55:14443:14443/tcp"' in mixed and '"0.0.0.0:14444:14444/udp"' in mixed
+assert '"127.0.0.1:18480:8080/tcp"' in mixed and '"0.0.0.0:18480:8080/tcp"' not in mixed
+
 
 legacy_id="00000000-0000-0000-0000-000000000005"
 validate_backup({"profiles":{},"rules":{legacy_id:{
@@ -159,8 +163,18 @@ api("/api/ports",{"ports":[14443,14443]},400)
 api("/api/ports",{"ports":before["ports"]+[14443]})
 pushed=next_sse(feed)
 assert 14443 in pushed["desired_ports"] and 14443 not in pushed["ports"]
+assert pushed["desired_bindings"]["14443"]=="127.0.0.1"
+api("/api/ports",{"ports":pushed["desired_ports"],"bindings":{"14443":"192.0.2.0/24"}},400)
+api("/api/ports",{"ports":pushed["desired_ports"],"bindings":{"14443":"0.0.0.0"}},409)
+api("/api/ports",{"ports":pushed["desired_ports"],"bindings":{"14443":"0.0.0.0"},"confirm_external":True})
+now=next_sse(feed)
+assert now["desired_bindings"]["14443"]=="0.0.0.0" and "14443" not in now["port_bindings"]
+assert now["port_bindings"]["13380"]=="127.0.0.1"
 api("/api/rules",{**direct,"port":14443},409)
 events.close()
+status,icon=request("/assets/favicon.svg")
+assert status==200 and b"<svg" in icon
+print("PASS: favicon and per-port binding, rejecting CIDR and unconfirmed external access")
 print("PASS: SSE push and validated Compose pending vs active ports")
 
 def udp_check(port,payload,server="gateway",receive=True):

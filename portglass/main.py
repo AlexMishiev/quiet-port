@@ -29,6 +29,7 @@ from .vpn import OpenVPN, normalize, quoted
 
 WEB_PORT = int(os.getenv("PORTGLASS_ADMIN_PORT", "18480"))
 PORTS = port_config.active_ports()
+ACTIVE_BINDINGS = port_config.active_bindings(PORTS)
 PORT_SETTINGS = Path(os.getenv("PORTGLASS_PORT_SETTINGS", "/port-settings"))
 STATIC = Path(__file__).resolve().parents[1] / "static"
 vault = Vault(Path(os.getenv("PORTGLASS_DATA", "/data")) / "vault.enc")
@@ -110,6 +111,8 @@ class Code(Input):
 
 class PortLayout(Input):
     ports: list[int] = Field(max_length=port_config.MAX_PORTS)
+    bindings: dict[str, str] = Field(default_factory=dict,max_length=port_config.MAX_PORTS)
+    confirm_external: bool = False
 
 
 class Rule(Input):
@@ -274,7 +277,7 @@ def root(): return FileResponse(STATIC/"index.html")
 
 @app.get("/assets/{name}")
 def asset(name: str):
-    if name not in {"ui.css","ui.js","help-vpn.gif","help-ports.gif"}: raise HTTPException(404)
+    if name not in {"ui.css","ui.js","help-vpn.gif","help-ports.gif","favicon.svg"}: raise HTTPException(404)
     return FileResponse(STATIC/name)
 
 
@@ -282,13 +285,14 @@ def snapshot(request):
     base={"initialized":vault.path.exists(),"unlocked":bool(authorized(request))}
     if base["unlocked"]:
         try:
-            desired=port_config.desired(PORT_SETTINGS,PORTS)
+            desired, desired_bindings=port_config.desired(PORT_SETTINGS,PORTS,ACTIVE_BINDINGS)
             settings_error=False
         except (OSError, ValueError):
-            desired=PORTS
+            desired, desired_bindings=PORTS,ACTIVE_BINDINGS
             settings_error=True
         base.update({"vpn":{"state":vpn.state,"profile":vpn.profile},
           "ports":list(PORTS),"desired_ports":list(desired),"port_settings_error":settings_error,
+          "port_bindings":ACTIVE_BINDINGS,"desired_bindings":desired_bindings,
           "ports_configured":os.getenv("QUIET_PORT_ACTIVE_PORTS") is not None,
           "profiles":[{"id":k,"name":p["name"]} for k,p in vault.data["profiles"].items()],
           "rules":[{**r,"protocol":rule_key(r)[0]} for r in vault.data["rules"].values()]})
@@ -332,7 +336,13 @@ async def save_ports(request: Request, layout: PortLayout):
             ports=port_config.canonical(layout.ports)
             if {r["port"] for r in vault.data["rules"].values()}-set(ports):
                 raise HTTPException(409,"Сначала удали правила с портов, которые хочешь убрать")
-            await asyncio.to_thread(port_config.save,PORT_SETTINGS,ports,PORTS)
+            bindings=port_config.canonical_bindings(ports,layout.bindings)
+            if not layout.confirm_external and any(address!=port_config.LOCAL for address in bindings.values()):
+                _, previous=port_config.desired(PORT_SETTINGS,PORTS,ACTIVE_BINDINGS)
+                if any(address!=port_config.LOCAL and address!=previous.get(p,port_config.LOCAL)
+                       for p,address in bindings.items()):
+                    raise HTTPException(409,"Подтверди доступ к выбранным портам с других устройств")
+            await asyncio.to_thread(port_config.save,PORT_SETTINGS,ports,PORTS,bindings,ACTIVE_BINDINGS)
         except ValueError as error:
             raise HTTPException(400,str(error))
         except OSError:

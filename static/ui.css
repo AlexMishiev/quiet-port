@@ -97,3 +97,11 @@ textarea:focus-visible{outline:2px solid #155eeb;outline-offset:2px}
 .port-chip{white-space:nowrap;background:#e8f1ff;border:1px solid #c2d7f3;border-radius:20px;padding:5px 8px;color:#275080}
 .port-chip button{border:none;background:transparent;color:#254d80;padding:1px 4px}
 .port-command{border-radius:11px;padding:10px;background:#eaf3ff;font-size:.83rem}.port-command p{margin:4px 0}.port-command code{overflow-wrap:anywhere;font-size:.77rem}
+
+.select-menu[popover]{position:fixed;inset:auto;margin:0;min-width:0;overscroll-behavior:contain;border:1px solid #e3efff;background:#f4f8fffa;color:#173458}
+.select-menu[popover]:not(:popover-open){display:none}
+.port-line{align-items:end;gap:7px;flex-wrap:wrap}
+.port-line label:first-child{flex:1 1 66px}.port-line label:nth-child(2){flex:2 1 114px}
+.public-warning{border-radius:11px;padding:8px 10px;background:#fff1d5;color:#72490e;border:1px solid #eed093}
+.public-warning p{font-size:.81rem;margin:0 0 6px}
+.port-chip button:first-child{font-weight:650}.port-chip button:last-child{opacity:.76}
