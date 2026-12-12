@@ -11,6 +11,11 @@ from pathlib import Path
 sys.path.insert(0,"/app")
 from portglass.vpn import OpenVPN, normalize
 from portglass.main import validate_backup
+from portglass.ports import render
+
+assert 'ports: !override' in render([14443])
+assert '"127.0.0.1:14443:14443/udp"' in render([14443])
+assert '13380:13380' not in render([14443])
 
 legacy_id="00000000-0000-0000-0000-000000000005"
 validate_backup({"profiles":{},"rules":{legacy_id:{
@@ -132,6 +137,31 @@ api("/api/rules",direct,409)
 api("/api/rules/00000000-0000-0000-0000-000000000001?new=true",{**direct,"port":13389},404)
 assert urlopen("http://gateway:13380/",timeout=4).read().decode()==f"fixture via {ip}"
 print("PASS: admin, origin check, profile validation, direct TCP, duplicate port")
+
+def next_sse(r):
+    for _ in range(20):
+        line=r.readline()
+        if not line:
+            raise AssertionError("SSE stream closed early")
+        if line.startswith(b"data: "):
+            return json.loads(line[6:])
+    raise AssertionError("No SSE status event")
+
+events=http.client.HTTPConnection("gateway",8080,timeout=6)
+events.request("GET","/api/events",headers={"Host":host,"Cookie":cookie,"Origin":"http://"+host})
+feed=events.getresponse()
+assert feed.status==200 and feed.getheader("Content-Type").startswith("text/event-stream")
+before=next_sse(feed)
+assert before["unlocked"] and 14443 not in before["ports"]
+api("/api/ports",{"ports":[14443]},409)
+api("/api/ports",{"ports":[18480]},400)
+api("/api/ports",{"ports":[14443,14443]},400)
+api("/api/ports",{"ports":before["ports"]+[14443]})
+pushed=next_sse(feed)
+assert 14443 in pushed["desired_ports"] and 14443 not in pushed["ports"]
+api("/api/rules",{**direct,"port":14443},409)
+events.close()
+print("PASS: SSE push and validated Compose pending vs active ports")
 
 def udp_check(port,payload,server="gateway",receive=True):
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:

@@ -3,6 +3,7 @@ import base64
 import binascii
 from contextlib import asynccontextmanager, suppress
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -16,17 +17,19 @@ from typing import Literal
 
 from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .backup import MAX_BASE64, export_zip, read_zip
 
+from . import ports as port_config
 from .udp import open_udp
 from .vault import Vault
 from .vpn import OpenVPN, normalize, quoted
 
 WEB_PORT = int(os.getenv("PORTGLASS_ADMIN_PORT", "18480"))
-PORTS = range(13380, 13390)
+PORTS = port_config.active_ports()
+PORT_SETTINGS = Path(os.getenv("PORTGLASS_PORT_SETTINGS", "/port-settings"))
 STATIC = Path(__file__).resolve().parents[1] / "static"
 vault = Vault(Path(os.getenv("PORTGLASS_DATA", "/data")) / "vault.enc")
 mutex = asyncio.Lock()
@@ -35,9 +38,18 @@ next_attempt = 0
 relays = {}
 peers = {}
 vpn_peers = set()
+update_event = asyncio.Event()
+
+
+def signal_update():
+    global update_event
+    previous = update_event
+    update_event = asyncio.Event()
+    previous.set()
 
 
 def vpn_changed():
+    signal_update()
     if vpn.state != "online":
         for task in list(vpn_peers):
             task.cancel()
@@ -96,9 +108,13 @@ class Code(Input):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
+class PortLayout(Input):
+    ports: list[int] = Field(max_length=port_config.MAX_PORTS)
+
+
 class Rule(Input):
     label: str = Field(min_length=1,max_length=80)
-    port: int = Field(ge=13380,le=13389)
+    port: int = Field(ge=port_config.MIN_PORT, le=port_config.MAX_PORT)
     target: str = Field(max_length=45)
     target_port: int = Field(ge=1,le=65535)
     route: str = Field(max_length=36)
@@ -106,6 +122,12 @@ class Rule(Input):
     protocol: Literal["tcp", "udp"] = "tcp"
 
     validate_label = field_validator("label")(clean_label)
+
+    @field_validator("port")
+    @classmethod
+    def valid_local_port(cls, value):
+        port_config.canonical([value])
+        return value
 
     @field_validator("target")
     @classmethod
@@ -164,7 +186,7 @@ async def relay(reader, writer, rule):
 
 
 async def apply_rules():
-    wanted={rule_key(r):r for r in (vault.data or {}).get("rules",{}).values() if r["enabled"]}
+    wanted={rule_key(r):r for r in (vault.data or {}).get("rules",{}).values() if r["enabled"] and r["port"] in PORTS}
     udp_closed=False
     for key,(srv,rule) in list(relays.items()):
         if wanted.get(key)!=rule:
@@ -219,6 +241,8 @@ async def local_only(request: Request, call_next):
         if request.headers.get("content-type","").split(";")[0]!="application/json":
             return JSONResponse({"detail":"Ожидается JSON"},415)
     response=await call_next(request)
+    if request.method=="POST" and response.status_code<400:
+        signal_update()
     response.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
         "Referrer-Policy":"no-referrer","Content-Security-Policy":
         "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"})
@@ -254,15 +278,66 @@ def asset(name: str):
     return FileResponse(STATIC/name)
 
 
-@app.get("/api/status")
-async def status(request: Request):
+def snapshot(request):
     base={"initialized":vault.path.exists(),"unlocked":bool(authorized(request))}
     if base["unlocked"]:
+        try:
+            desired=port_config.desired(PORT_SETTINGS,PORTS)
+            settings_error=False
+        except (OSError, ValueError):
+            desired=PORTS
+            settings_error=True
         base.update({"vpn":{"state":vpn.state,"profile":vpn.profile},
-          "ports":list(PORTS),
+          "ports":list(PORTS),"desired_ports":list(desired),"port_settings_error":settings_error,
+          "ports_configured":os.getenv("QUIET_PORT_ACTIVE_PORTS") is not None,
           "profiles":[{"id":k,"name":p["name"]} for k,p in vault.data["profiles"].items()],
           "rules":[{**r,"protocol":rule_key(r)[0]} for r in vault.data["rules"].values()]})
     return base
+
+
+@app.get("/api/status")
+async def status(request: Request):
+    return snapshot(request)
+
+
+@app.get("/api/events")
+async def events(request: Request):
+    origin=request.headers.get("origin")
+    if (origin and origin!="http://"+request.headers.get("host","")) or request.headers.get("sec-fetch-site")=="cross-site":
+        raise HTTPException(403,"Недопустимый источник запроса")
+
+    async def stream():
+        last=None
+        yield "retry: 1600\n\n"
+        while True:
+            change=update_event
+            data=json.dumps(snapshot(request),ensure_ascii=False,separators=(",",":"))
+            if data!=last:
+                yield "event: status\ndata: "+data+"\n\n"
+                last=data
+            try:
+                await asyncio.wait_for(change.wait(),20)
+            except TimeoutError:
+                yield ": heartbeat\n\n"
+    return StreamingResponse(stream(),media_type="text/event-stream",headers={
+        "X-Accel-Buffering":"no","Cache-Control":"no-store, no-transform"
+    })
+
+
+@app.post("/api/ports")
+async def save_ports(request: Request, layout: PortLayout):
+    async with mutex:
+        require(request)
+        try:
+            ports=port_config.canonical(layout.ports)
+            if {r["port"] for r in vault.data["rules"].values()}-set(ports):
+                raise HTTPException(409,"Сначала удали правила с портов, которые хочешь убрать")
+            await asyncio.to_thread(port_config.save,PORT_SETTINGS,ports,PORTS)
+        except ValueError as error:
+            raise HTTPException(400,str(error))
+        except OSError:
+            raise HTTPException(409,"Каталог настроек портов недоступен")
+    return {"ok":True}
 
 
 @app.post("/api/unlock")
@@ -293,7 +368,7 @@ def validate_backup(data):
     if not isinstance(data, dict) or set(data) != {"profiles", "rules"}:
         raise ValueError()
     profiles, rules = data["profiles"], data["rules"]
-    if not isinstance(profiles, dict) or not isinstance(rules, dict) or len(rules) > 2*len(PORTS):
+    if not isinstance(profiles, dict) or not isinstance(rules, dict) or len(rules) > 2*port_config.MAX_PORTS:
         raise ValueError()
     used = set()
     for key, raw in profiles.items():
@@ -461,6 +536,8 @@ async def save_rule(request: Request,key: str,rule: Rule,new: bool):
             raise HTTPException(404,"Профиль VPN не найден")
         rules=vault.data["rules"]
         old=rules.get(key)
+        if rule.port not in PORTS and (rule.enabled or not old or old["port"]!=rule.port):
+            raise HTTPException(409,"Сначала опубликуй этот порт через Docker Compose")
         if not (new and old is None or not new and old is not None):
             raise HTTPException(404)
         if any(k!=key and rule_key(r)==(rule.protocol,rule.port) for k,r in rules.items()):

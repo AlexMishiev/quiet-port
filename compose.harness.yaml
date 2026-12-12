@@ -9,12 +9,14 @@ services:
     <<: *common
     environment:
       PORTGLASS_DATA: /test-data
+      PORTGLASS_PORT_SETTINGS: /test-ports
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, NET_RAW]
     devices: [/dev/net/tun:/dev/net/tun]
     tmpfs:
       - /test-data:mode=0700,size=8m
       - /run/portglass:mode=0700,size=8m
+      - /test-ports:mode=0700,size=2m
   restored:
     <<: *common
     environment:

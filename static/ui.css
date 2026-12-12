@@ -84,3 +84,16 @@ textarea:focus-visible{outline:2px solid #155eeb;outline-offset:2px}
 .help-copy p{margin:7px 0 2px}
 @media (min-height:600px){.workspace .list{flex:1 1 auto;min-height:0;max-height:none}}
 @media (max-width:440px){.list .row{grid-template-columns:minmax(0,1fr)}.list .row .actions{justify-content:start}}
+
+.select-mirror{position:relative}
+.select-trigger{width:100%;white-space:normal;text-align:left;color:#254e84;background:linear-gradient(150deg,#fff,#e9f3ff);border:1px solid #afc7e6;border-radius:11px;min-height:40px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.select-trigger .chevron{color:#3c6fba;font-size:.92rem}
+.select-menu{position:absolute;z-index:7;left:0;right:0;top:calc(100% + 5px);padding:5px;overflow:auto;max-height:min(220px,34dvh);border-radius:12px;background:#f1f7ffaa;backdrop-filter:blur(16px);border:1px solid #fff;box-shadow:0 12px 29px #31567e36}
+.select-menu.up{top:auto;bottom:calc(100% + 5px)}
+.select-menu button{display:block;text-align:left;width:100%;white-space:normal;border:0;background:transparent;color:#183f74;padding:8px 9px;border-radius:8px;font-size:.83rem}
+.select-menu button:hover,.select-menu button:focus-visible,.select-menu button[aria-selected=true]{background:#d8e9ff}
+.port-line{display:flex;align-items:end;gap:8px}.port-line label{flex:1}
+.port-chips{display:flex;gap:6px;flex-wrap:wrap;max-height:130px;overflow:auto}
+.port-chip{white-space:nowrap;background:#e8f1ff;border:1px solid #c2d7f3;border-radius:20px;padding:5px 8px;color:#275080}
+.port-chip button{border:none;background:transparent;color:#254d80;padding:1px 4px}
+.port-command{border-radius:11px;padding:10px;background:#eaf3ff;font-size:.83rem}.port-command p{margin:4px 0}.port-command code{overflow-wrap:anywhere;font-size:.77rem}

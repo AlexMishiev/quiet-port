@@ -1,13 +1,13 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let current={}, editing=null, busy=false;
+let current={}, editing=null, stream=null, draftPorts=[];
 const messages={offline:"VPN отключён",connecting:"Подключение…",online:"VPN подключён",otp:"Ожидается одноразовый код",auth_failed:"VPN отклонил логин, пароль или код",unsupported:"Этот способ входа не поддерживается. Нужен профиль OpenVPN с обычным входом или шестизначным кодом.",error:"VPN не подключился. Проверь доступность сервера и совместимость профиля."};
 function el(tag,text,cls){const x=document.createElement(tag);if(text)x.textContent=text;if(cls)x.className=cls;return x}
 function button(text,fn){const b=el("button",text,"quiet");b.type="button";b.onclick=()=>guard(fn);return b}
 function msg(text){$("notice").textContent=text;$("notice").hidden=!text}
 async function fetchJson(path,body){const r=await fetch(path,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw Error(typeof j.detail==="string"?j.detail:"Запрос не выполнен");return j}
 async function guard(fn,form){try{if(form){const prev=form.querySelector(".form-error");if(prev)prev.remove()}msg("");await fn()}catch(e){if(form){form.insertBefore(el("p",e.message,"form-error"),form.lastElementChild)}else msg(e.message)}}
-function action(path){return async()=>{await fetchJson(path,{});await refresh()}}
+function action(path){return async()=>{await fetchJson(path,{});if(path==="/api/lock")connectEvents()}}
 function openDlg(id){const d=$(id);const error=d.querySelector(".form-error");if(error)error.remove();if(!d.open)d.showModal()}
 function row(title,sub,actions){const r=el("div","","row"), left=el("div"), right=el("div","","actions");left.append(el("strong",title),el("small",sub));right.append(...actions);r.append(left,right);return r}
 const listKeys={};
@@ -27,9 +27,10 @@ function showRule(rule){
     const used=new Set(current.rules.filter(r=>r.id!==editing&&(r.protocol??"tcp")===pr.value).map(r=>r.port));
     const available=current.ports.filter(p=>!used.has(p));
     local.replaceChildren(...(available.length?available.map(p=>new Option(p,p)):[new Option("Нет свободных портов","")]));
-    local.required=true;
     if(available.includes(Number(preferred)))local.value=preferred;
+    else if(rule&&Number(preferred)===rule.port){local.append(new Option(preferred+" (не опубликован)",preferred));local.value=preferred}
     else if(available.includes(13389))local.value=13389;
+    selects.get(local)?.sync();
     return available.length;
   }
   pr.value=rule?.protocol??"tcp";
@@ -38,14 +39,14 @@ function showRule(rule){
   pr.onchange=()=>availablePorts(local.value);
   f.elements.route.replaceChildren(new Option("Напрямую","direct"),...current.profiles.map(p=>new Option(p.name,p.id)));
   if(rule){for(const k of ["label","route","target","target_port"])f.elements[k].value=rule[k];f.elements.enabled.checked=rule.enabled}
+  for(const select of f.querySelectorAll("select"))selects.get(select)?.sync();
   openDlg("ruledlg");
 }
-async function refresh(){
-  if(busy)return;busy=true;
-  try{
-    current=await fetchJson("/api/status");
+function renderStatus(next){
+    current=next;
     $("locked").hidden=current.unlocked;$("workspace").hidden=!current.unlocked;$("lock").hidden=!current.unlocked;
     $("exportbtn").hidden=!current.unlocked;
+    $("portsbtn").hidden=!current.unlocked;
     $("restorebtn").hidden=current.unlocked||current.initialized;
     if(!current.unlocked){for(const d of document.querySelectorAll("dialog[open]"))if(d.id!=="restoredlg"||current.initialized)d.close();
       $("locktitle").textContent=current.initialized?"Разблокировать шлюз":"Создать хранилище";
@@ -64,24 +65,37 @@ async function refresh(){
     }),"Пока нет VPN. Прямые правила можно настроить и без него.");
     list("rules",JSON.stringify([current.rules,current.profiles,v]),()=>current.rules.map(r=>{
       const route=r.route==="direct"?"напрямую":current.profiles.find(p=>p.id===r.route)?.name??"VPN";
-      const status=!r.enabled?"выключено":r.route==="direct"||v.profile===r.route&&v.state==="online"?"включено":"ждёт VPN";
+      const status=!current.ports.includes(r.port)?"порт не опубликован":!r.enabled?"выключено":r.route==="direct"||v.profile===r.route&&v.state==="online"?"включено":"ждёт VPN";
       return row(r.label,(r.protocol??"tcp").toUpperCase()+" · 127.0.0.1:"+r.port+" → "+r.target+":"+r.target_port+" · "+route+" · "+status,[button("Изменить",async()=>showRule(r)),button("Удалить",async()=>{if(confirm("Удалить правило?"))await action("/api/rules/"+r.id+"/delete")()})]);
     }),"Добавь правило. Например, локальный 13389 → Windows-ВМ:3389.");
-    if(v.state==="otp"&&refresh.previous!==v.state&&!$("profiledlg").open&&!$("ruledlg").open){$("otpform").reset();openDlg("otpdlg")}
+    if(v.state==="otp"&&renderStatus.previous!==v.state&&!$("profiledlg").open&&!$("ruledlg").open){$("otpform").reset();openDlg("otpdlg")}
     if(v.state!=="otp"&&$("otpdlg").open)$("otpdlg").close();
-    refresh.previous=v.state;
-  }finally{busy=false}
+    renderStatus.previous=v.state;
+    if($("portsdlg").open)renderPortInfo();
+}
+
+function connectEvents(){
+  stream?.close();
+  const incoming=new EventSource("/api/events");
+  stream=incoming;
+  incoming.addEventListener("status",e=>{
+    if(stream!==incoming)return;
+    try{renderStatus(JSON.parse(e.data))}
+    catch(err){msg(err.message)}
+  });
+  incoming.onopen=()=>{if($("notice").textContent==="Связь потеряна, подключаемся заново…")msg("")};
+  incoming.onerror=()=>{if(stream===incoming)msg("Связь потеряна, подключаемся заново…")};
 }
 function submit(id,fn){const f=$(id);f.onsubmit=e=>{e.preventDefault();const b=f.querySelector(".primary");b.disabled=true;guard(()=>fn(f),f).finally(()=>b.disabled=false)}}
-submit("unlock",async f=>{await fetchJson("/api/unlock",{password:f.elements.password.value,create:!current.initialized});f.reset();await refresh()});
+submit("unlock",async f=>{await fetchJson("/api/unlock",{password:f.elements.password.value,create:!current.initialized});f.reset();connectEvents()});
 submit("profileform",async f=>{
   const config=profileDrop.value;
   if(!config||new TextEncoder().encode(config).length>196608)throw Error("Вставь профиль или выбери .ovpn до 192 КБ");
   await fetchJson("/api/profiles",{name:f.elements.name.value.trim(),username:f.elements.username.value,password:f.elements.password.value,config});
-  profileDrop.reset();$("profiledlg").close();await refresh();
+  profileDrop.reset();$("profiledlg").close();
 });
-submit("ruleform",async f=>{const e=f.elements;await fetchJson("/api/rules"+(editing?"/"+editing:""),{label:e.label.value.trim(),route:e.route.value,protocol:e.protocol.value,port:Number(e.port.value),target:e.target.value.trim(),target_port:Number(e.target_port.value),enabled:e.enabled.checked});$("ruledlg").close();await refresh()});
-submit("otpform",async f=>{const code=otpInputs.map(x=>x.value).join("");f.reset();await fetchJson("/api/vpn/otp",{code});$("otpdlg").close();await refresh()});
+submit("ruleform",async f=>{const e=f.elements;if(!e.port.value)throw Error("Выбери опубликованный локальный порт");await fetchJson("/api/rules"+(editing?"/"+editing:""),{label:e.label.value.trim(),route:e.route.value,protocol:e.protocol.value,port:Number(e.port.value),target:e.target.value.trim(),target_port:Number(e.target_port.value),enabled:e.enabled.checked});$("ruledlg").close()});
+submit("otpform",async f=>{const code=otpInputs.map(x=>x.value).join("");f.reset();await fetchJson("/api/vpn/otp",{code});$("otpdlg").close()});
 $("lock").onclick=()=>guard(action("/api/lock"));$("addprofile").onclick=()=>{$("profileform").reset();profileDrop.reset();openDlg("profiledlg");$("ovpn-drop").focus()};$("addrule").onclick=()=>showRule(null);
 for(const b of document.querySelectorAll(".close"))b.onclick=()=>{const d=b.closest("dialog");d.querySelector("form").reset();d.close()};
 for(const d of document.querySelectorAll("dialog"))d.addEventListener("close",()=>d.querySelector("form").reset());
@@ -166,7 +180,7 @@ submit("restoreform",async f=>{
   const archive=backupDrop.value;
   if(!archive||archive.size>6*1024*1024+4096)throw Error("Выбери ZIP «Тихого порта» до 6 МБ");
   await fetchJson("/api/import",{archive:await asBase64(archive),password:f.elements.password.value});
-  $("restoredlg").close();await refresh();
+  $("restoredlg").close();connectEvents();
 });
 for(const b of document.querySelectorAll(".help-icon")){
   const anchor=b.closest(".help-anchor");
@@ -181,4 +195,91 @@ for(const b of document.querySelectorAll(".help-icon")){
   anchor.addEventListener("mouseleave",()=>{if(!anchor.classList.contains("open"))anchor.classList.remove("closed")});
   b.addEventListener("blur",()=>{anchor.classList.remove("open","closed");b.setAttribute("aria-expanded","false")});
 }
-refresh().catch(e=>msg(e.message));setInterval(()=>{if(!document.hidden)refresh().catch(()=>{})},1500);
+const selects=new Map();
+function stylizeSelect(select,index){
+  const wrap=el("div","","select-mirror"), trigger=el("button","","select-trigger"), label=el("span"), chevron=el("span","⌄","chevron");
+  const menu=el("div","","select-menu");
+  menu.id="select-menu-"+index;menu.hidden=true;menu.setAttribute("role","listbox");
+  const name=select.closest("label").firstChild.textContent.trim();
+  trigger.type="button";trigger.setAttribute("aria-haspopup","listbox");trigger.setAttribute("aria-expanded","false");trigger.setAttribute("aria-controls",menu.id);
+  menu.setAttribute("aria-label",name);chevron.setAttribute("aria-hidden","true");
+  trigger.append(label,chevron);wrap.append(trigger,menu);select.after(wrap);
+  select.hidden=true;select.tabIndex=-1;select.required=false;
+  function sync(){
+    label.textContent=select.selectedOptions[0]?.textContent??"Выбери";
+    trigger.setAttribute("aria-label",name+": "+label.textContent);
+    menu.replaceChildren(...Array.from(select.options).map(option=>{
+      const choice=el("button",option.textContent);choice.type="button";
+      choice.setAttribute("role","option");choice.setAttribute("aria-selected",String(option.selected));
+      choice.tabIndex=-1;choice.disabled=option.disabled;
+      choice.onclick=()=>{select.value=option.value;select.dispatchEvent(new Event("change",{bubbles:true}));sync();close(true)};
+      return choice;
+    }));
+  }
+  function close(focus=false){menu.hidden=true;trigger.setAttribute("aria-expanded","false");if(focus)trigger.focus()}
+  function open(){
+    for(const other of selects.values())if(other.close!==close)other.close();
+    sync();menu.hidden=false;
+    const rect=trigger.getBoundingClientRect();
+    menu.classList.toggle("up",innerHeight-rect.bottom<Math.min(menu.scrollHeight,220)+12&&rect.top>rect.bottom-rect.top);
+    trigger.setAttribute("aria-expanded","true");
+    (menu.querySelector('[aria-selected="true"]:not(:disabled)')??menu.querySelector("button:not(:disabled)"))?.focus();
+  }
+  trigger.onclick=()=>menu.hidden?open():close(true);
+  trigger.addEventListener("keydown",e=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();open()}});
+  wrap.addEventListener("keydown",e=>{
+    if(menu.hidden)return;
+    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();close(true);return}
+    if(e.key==="Tab"){close();return}
+    const choices=Array.from(menu.querySelectorAll("button:not(:disabled)"));
+    let n=choices.indexOf(document.activeElement);
+    if(e.key==="ArrowDown")n=(n+1)%choices.length;
+    else if(e.key==="ArrowUp")n=(n-1+choices.length)%choices.length;
+    else if(e.key==="Home")n=0;
+    else if(e.key==="End")n=choices.length-1;
+    else return;
+    e.preventDefault();choices[n]?.focus();
+  });
+  document.addEventListener("pointerdown",e=>{if(!wrap.contains(e.target))close()});
+  select.addEventListener("change",sync);
+  new MutationObserver(sync).observe(select,{childList:true,subtree:true});
+  selects.set(select,{sync,close});sync();
+}
+Array.from(document.querySelectorAll("#ruleform select")).forEach(stylizeSelect);
+
+function renderPortInfo(){
+  const p=current.ports??[], desired=current.desired_ports??p;
+  const pending=JSON.stringify(p)!==JSON.stringify(desired);
+  $("port-apply-command").textContent=current.ports_configured
+    ?"docker compose up -d --no-build":"docker compose -f compose.yaml -f .runtime/ports.compose.yaml up -d --no-build";
+  $("port-info").textContent="Опубликовано сейчас: "+(p.join(", ")||"нет")+
+    (pending?". Новый список сохранён и ждёт пересоздания.":".")+
+    (current.port_settings_error?" Файл настроек портов не читается.":"");
+}
+function renderDraft(){
+  $("port-chips").replaceChildren(...draftPorts.map(p=>{
+    const chip=el("span",String(p),"port-chip");
+    const b=el("button","×");b.type="button";b.setAttribute("aria-label","Убрать порт "+p);
+    b.onclick=()=>{draftPorts=draftPorts.filter(x=>x!==p);renderDraft()};
+    chip.append(b);return chip;
+  }));
+  if(!draftPorts.length)$("port-chips").append(el("span","Нет опубликованных портов для правил","help"));
+  renderPortInfo();
+}
+function addPort(){
+  const input=$("port-entry"), port=Number(input.value);
+  if(!Number.isInteger(port)||port<1024||port>65535||[8080,18480].includes(port))throw Error("Укажи порт 1024–65535, кроме 8080 и 18480");
+  if(draftPorts.includes(port))throw Error("Этот порт уже есть в списке");
+  if(draftPorts.length>=64)throw Error("Можно указать до 64 портов");
+  draftPorts.push(port);draftPorts.sort((a,b)=>a-b);input.value="";renderDraft();input.focus();
+}
+$("portsbtn").onclick=()=>{
+  draftPorts=[...(current.desired_ports??current.ports??[])];
+  $("portsform").reset();renderDraft();openDlg("portsdlg");
+};
+$("port-add").onclick=()=>guard(async()=>addPort(),$("portsform"));
+$("port-entry").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();guard(async()=>addPort(),$("portsform"))}});
+submit("portsform",async()=>{
+  await fetchJson("/api/ports",{ports:draftPorts});
+});
+connectEvents();
