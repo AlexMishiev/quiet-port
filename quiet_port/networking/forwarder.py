@@ -2,6 +2,7 @@
 import asyncio
 import socket
 
+from .targets import allowed_target
 from .udp import open_udp
 from .vpn import OpenVPN
 
@@ -72,7 +73,7 @@ class Forwarder:
             self.vpn_peers.discard(task)
 
     async def apply_rules(self, rules):
-        wanted={rule_key(r):r for r in rules.values() if r["enabled"] and r["port"] in self.ports}
+        wanted={rule_key(r):r for r in rules.values() if r["enabled"] and r["port"] in self.ports and allowed_target(r["target"])}
         udp_closed=False
         for key,(srv,rule) in list(self.relays.items()):
             if wanted.get(key)!=rule:

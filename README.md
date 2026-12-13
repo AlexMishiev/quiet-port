@@ -17,10 +17,18 @@ docker compose up -d --build
 **Без репозитория**, когда образ опубликован в GHCR: если пакет закрытый, предварительно войди через `docker login ghcr.io -u <логин>` с токеном GitHub, которому разрешено читать пакет. Затем вставь одну команду из любой папки PowerShell:
 
 ```powershell
-docker run --rm --network none --entrypoint python ghcr.io/alexmishiev/quiet-port:stable -m quiet_port.standalone | docker compose -p quiet-port-standalone -f - up -d --no-build --wait
+& {
+  $image = 'ghcr.io/alexmishiev/quiet-port:v1.0.1'
+  $spec = docker run --rm --network none --entrypoint python $image -m quiet_port.standalone
+  if ($LASTEXITCODE -ne 0 -or -not $spec) { throw 'Quiet Port: no Compose configuration was generated' }
+  $spec | docker compose -p quiet-port-standalone -f - config --quiet
+  if ($LASTEXITCODE -ne 0) { throw 'Quiet Port: invalid Compose configuration' }
+  $spec | docker compose -p quiet-port-standalone -f - up -d --no-build --pull never --wait
+  if ($LASTEXITCODE -ne 0) { throw 'Quiet Port: startup failed' }
+}
 ```
 
-**Если GHCR недоступен**, скачай `quiet-port-linux-amd64.tar.gz` из [GitHub Releases](https://github.com/AlexMishiev/quiet-port/releases). Сначала выполни `docker load -i .\quiet-port-linux-amd64.tar.gz` из папки загрузки, затем ту же команду запуска выше. В релизе также есть файл контрольной суммы SHA-256.
+**Если GHCR недоступен**, скачай `quiet-port-linux-amd64.tar.gz` из [GitHub Releases](https://github.com/AlexMishiev/quiet-port/releases/tag/v1.0.1). Сначала выполни `docker load -i .\quiet-port-linux-amd64.tar.gz` из папки загрузки, затем ту же команду запуска выше. В релизе также есть файл контрольной суммы SHA-256.
 
 Первый автономный запуск публикует только админку. Если на 18480 уже работает экземпляр из исходников, сначала останови его. Для переноса профилей и правил используй экспорт и импорт архива; у автономного режима свой Docker-том.
 
@@ -50,7 +58,7 @@ docker run --rm --network none --entrypoint python ghcr.io/alexmishiev/quiet-por
 - Привязка по умолчанию: `127.0.0.1`. Для выбранных портов можно подтвердить IPv4 конкретного интерфейса или `0.0.0.0`. Это не фильтр по подсети. Не открывай административные сервисы вроде RDP в интернет.
 - Доступны IPv4, TCP и UDP. На одном номере порта TCP и UDP настраиваются отдельными правилами. Активен один профиль VPN; его правила не переключаются на прямой доступ при обрыве.
 - Профили, учётки и правила хранятся в зашифрованном Docker-томе. 2FA не сохраняется. Архив ZIP с AES-256 можно восстановить при первом запуске; публикации портов Docker в архив не входят.
-- Поддерживаются самодостаточные клиентские `.ovpn` со встроенными сертификатами. Вход через внешний браузер, зашифрованный приватный ключ с отдельным паролем и сторонние скрипты профиля не поддерживаются.
+- Поддерживаются самодостаточные клиентские `.ovpn` со встроенным CA. `lport 0` не закрепляет локальный порт. Подключения выполняет OpenVPN 3 Core 3.11.8. Проверка CA, назначения сертификата и заданного имени сервера остаётся включённой. Внешний браузер, отдельные файлы паролей и серверные профили не поддерживаются.
 - Обычный перезапуск автономной версии: `docker restart quiet-port-standalone`. Для изменения портов используй команду из админки. Не повторяй стартовую команду после настройки, если не хочешь вернуться к публикации только админки. Не используй `down -v` для экземпляра с нужными данными.
 
 [Как устроен проект и как его проверить →](docs/HARNESS.md)

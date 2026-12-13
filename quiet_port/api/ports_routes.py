@@ -4,8 +4,8 @@ import uuid
 
 from ..deployment import ports as port_config
 from ..networking.forwarder import rule_key
-from .schemas import PortLayout, Rule, target_ipv4
-from .state import ACTIVE_BINDINGS, PORTS, PORT_SETTINGS, apply_rules, mutex, owner, vault
+from .schemas import PortLayout, Rule
+from .state import ACTIVE_BINDINGS, PORTS, PORT_SETTINGS, WEB_PORT, apply_rules, mutex, owner, vault
 
 router = APIRouter()
 
@@ -16,6 +16,8 @@ async def save_ports(request: Request, layout: PortLayout):
         owner.require(request)
         try:
             ports=port_config.canonical(layout.ports)
+            if WEB_PORT in ports:
+                raise ValueError("Порт админки нельзя использовать для проброса")
             if {r["port"] for r in vault.data["rules"].values()}-set(ports):
                 raise HTTPException(409,"Сначала удали правила с портов, которые хочешь убрать")
             bindings=port_config.canonical_bindings(ports,layout.bindings)
@@ -45,9 +47,6 @@ async def edit_rule(request: Request,key: str,rule: Rule):
 async def save_rule(request: Request,key: str,rule: Rule,new: bool):
     async with mutex:
         owner.require(request)
-        try:
-            target_ipv4(rule.target)
-        except ValueError: raise HTTPException(400,"Укажи обычный IPv4-адрес назначения")
         if rule.route!="direct" and rule.route not in vault.data["profiles"]:
             raise HTTPException(404,"Профиль VPN не найден")
         rules=vault.data["rules"]

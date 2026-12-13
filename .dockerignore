@@ -3,5 +3,8 @@
 !requirements.txt
 !quiet_port
 !quiet_port/**
+!harness
+!harness/tools
+!harness/tools/patch_openvpn3.py
 **/__pycache__
 **/*.pyc

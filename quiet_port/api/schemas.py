@@ -1,5 +1,5 @@
 """Validation for the JSON API and imported vault records."""
-import ipaddress
+from ..networking.targets import target_ipv4
 import unicodedata
 import uuid
 from typing import Literal
@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..deployment import ports as port_config
-from ..networking.vpn import profile_config, quoted
+from ..networking.vpn import profile_config, quoted, server_fingerprint
 from ..storage.backup import MAX_BASE64
 
 def clean_label(value):
@@ -35,6 +35,30 @@ class Profile(Input):
     username: str = Field(default="",max_length=256)
     password: str = Field(default="",max_length=256)
     config: str = Field(min_length=1,max_length=196608)
+    certificate_sha256: str = Field(default="",max_length=128)
+
+    validate_name = field_validator("name")(clean_label)
+    validate_fingerprint = field_validator("certificate_sha256")(server_fingerprint)
+
+    def stored(self):
+        profile = self.model_dump()
+        if not self.certificate_sha256:
+            profile.pop("certificate_sha256")
+        return profile
+
+    @field_validator("username", "password")
+    @classmethod
+    def credentials_are_single_line(cls, value):
+        if value:
+            quoted(value)
+        return value
+
+
+class ProfileEdit(Input):
+    name: str = Field(min_length=1, max_length=80)
+    username: str = Field(default="", max_length=256)
+    password: str | None = Field(default=None, min_length=1, max_length=256)
+    config: str | None = Field(default=None, min_length=1, max_length=196608)
 
     validate_name = field_validator("name")(clean_label)
 
@@ -59,7 +83,7 @@ class PortLayout(Input):
 class Rule(Input):
     label: str = Field(min_length=1,max_length=80)
     port: int = Field(ge=port_config.MIN_PORT, le=port_config.MAX_PORT)
-    target: str = Field(max_length=45)
+    target: str = Field(max_length=15)
     target_port: int = Field(ge=1,le=65535)
     route: str = Field(max_length=36)
     enabled: bool = True
@@ -86,12 +110,6 @@ class Rule(Input):
             raise ValueError("Некорректный профиль VPN")
         return value
 
-def target_ipv4(value):
-    dest=ipaddress.IPv4Address(value)
-    if dest.is_unspecified or dest.is_multicast or dest.is_loopback or dest.is_link_local or dest.is_reserved:
-        raise ValueError()
-    return dest
-
 def validate_backup(data):
     if not isinstance(data, dict) or set(data) != {"profiles", "rules"}:
         raise ValueError()
@@ -103,9 +121,9 @@ def validate_backup(data):
         if str(uuid.UUID(key)) != key:
             raise ValueError()
         p = Profile.model_validate(raw)
-        if raw != p.model_dump():
+        if raw != p.stored():
             raise ValueError()
-        profile_config(p.config,p.username,p.password)
+        profile_config(p.config,p.username,p.password,p.certificate_sha256)
     for key, raw in rules.items():
         if str(uuid.UUID(key)) != key:
             raise ValueError()
@@ -115,5 +133,4 @@ def validate_backup(data):
         pair=(rule.protocol,rule.port)
         if pair in used or rule.route != "direct" and rule.route not in profiles:
             raise ValueError()
-        target_ipv4(rule.target)
         used.add(pair)

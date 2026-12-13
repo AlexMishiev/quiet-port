@@ -2,8 +2,9 @@
 const $=id=>document.getElementById(id);
 const uiPx=n=>n*parseFloat(getComputedStyle(document.documentElement).fontSize)/16;
 let current={}, editing=null, stream=null, draftPorts=[], draftBindings={};
+let editingProfile=null;
 let portDraftRevision=0, portSaveConfirmed=false;
-const messages={offline:"VPN отключён",connecting:"Подключение…",online:"VPN подключён",otp:"Ожидается одноразовый код",auth_failed:"VPN отклонил логин, пароль или код",unsupported:"Этот способ входа не поддерживается. Нужен профиль OpenVPN с обычным входом или шестизначным кодом.",error:"VPN не подключился. Проверь доступность сервера и совместимость профиля."};
+const messages={offline:"VPN отключён",connecting:"Подключение…",online:"VPN подключён",otp:"Ожидается одноразовый код",auth_failed:"VPN отклонил логин, пароль или код",certificate_error:"Сертификат VPN-сервера не прошёл проверку",unsupported:"Этот способ входа не поддерживается. Нужен профиль OpenVPN с обычным входом или шестизначным кодом.",error:"VPN не подключился. Проверь доступность сервера и совместимость профиля."};
 function el(tag,text,cls){const x=document.createElement(tag);if(text)x.textContent=text;if(cls)x.className=cls;return x}
 function button(text,fn){const b=el("button",text,"quiet");b.type="button";b.onclick=()=>guard(fn);return b}
 function msg(text){$("notice").textContent=text;$("notice").hidden=!text}
@@ -11,16 +12,72 @@ async function fetchJson(path,body){const r=await fetch(path,body===undefined?{}
 async function guard(fn,form){try{if(form){const prev=form.querySelector(".form-error");if(prev)prev.remove()}msg("");await fn()}catch(e){if(form){form.insertBefore(el("p",e.message,"form-error"),form.lastElementChild)}else msg(e.message)}}
 function action(path){return async()=>{await fetchJson(path,{});if(path==="/api/lock")connectEvents()}}
 function openDlg(id){const d=$(id);const error=d.querySelector(".form-error");if(error)error.remove();if(!d.open)d.showModal()}
-function row(title,sub,actions){const r=el("div","","row"), left=el("div"), right=el("div","","actions");left.append(el("strong",title),el("small",sub));right.append(...actions);r.append(left,right);return r}
-const listKeys={};
-function list(where,key,items,empty){
-  const target=$(where);
-  if(listKeys[where]===key)return;
-  listKeys[where]=key;
-  const offset=target.scrollTop, entries=items();
-  target.replaceChildren(...(entries.length?entries:[el("p",empty,"empty")]));
-  target.scrollTop=offset;
+function makeRow(){
+  const node=el("div","","row"), left=el("div","","row-info"), actions=el("div","","actions");
+  const title=el("strong"), subtitle=el("small");
+  left.append(title,subtitle);node.append(left,actions);
+  return {node,title,subtitle,actions};
 }
+const rowLists={profiles:new Map(),rules:new Map()};
+function textContent(node,text){if(node.textContent!==text)node.textContent=text}
+function syncRows(where,items,create,update,empty){
+  const target=$(where), rows=rowLists[where], wanted=new Set(items.map(item=>item.id));
+  const offset=target.scrollTop;
+  let changed=false;
+  for(const [id,entry] of rows)if(!wanted.has(id)){entry.node.remove();rows.delete(id);changed=true}
+  if(!items.length){
+    if(!target.firstElementChild)target.append(el("p",empty,"empty"));
+    return;
+  }
+  if(target.firstElementChild?.classList.contains("empty"))target.firstElementChild.remove();
+  let cursor=target.firstElementChild;
+  for(const item of items){
+    let entry=rows.get(item.id);
+    if(!entry){entry=create(item);rows.set(item.id,entry)}
+    update(entry,item);
+    if(entry.node!==cursor){target.insertBefore(entry.node,cursor);changed=true}
+    cursor=entry.node.nextElementSibling;
+  }
+  if(changed)target.scrollTop=offset;
+}
+function makeProfileRow(profile){
+  const entry=makeRow();
+  entry.toggle=button("",async()=>{
+    if(entry.active)await action("/api/vpn/disconnect")();
+    else await action("/api/profiles/"+profile.id+"/connect")();
+  });
+  entry.extra=button("",async()=>{
+    if(entry.needsOtp)openDlg("otpdlg");
+    else if(!entry.active&&confirm("Удалить профиль?"))await action("/api/profiles/"+profile.id+"/delete")();
+  });
+  entry.actions.classList.add("profile-actions");
+  entry.edit=button("Изменить",async()=>{if(!entry.active)await showProfile(profile)});
+  entry.actions.append(entry.toggle,entry.edit,entry.extra);
+  return entry;
+}
+function updateProfileRow(entry,profile,v){
+  entry.active=v.profile===profile.id&&!["offline","error","unsupported","auth_failed","certificate_error"].includes(v.state);
+  entry.needsOtp=entry.active&&v.state==="otp";
+  textContent(entry.title,profile.name);
+  const message=entry.active?messages[v.state]:"OpenVPN";
+  textContent(entry.subtitle,message);
+  entry.subtitle.title=message;
+  textContent(entry.toggle,entry.active?"Отключить":"Подключить");
+  textContent(entry.extra,entry.needsOtp?"Ввести код":"Удалить");
+  const vacant=entry.active&&!entry.needsOtp;
+  entry.extra.hidden=vacant;
+  entry.edit.hidden=entry.active;
+  if(entry.extra.disabled!==vacant)entry.extra.disabled=vacant;
+}
+function makeRuleRow(rule){
+  const entry=makeRow(), status=el("span","","rule-state");
+  entry.subtitle.after(status);entry.status=status;
+  entry.actions.append(button("Изменить",async()=>showRule(entry.rule)),button("Удалить",async()=>{
+    if(confirm("Удалить правило?"))await action("/api/rules/"+rule.id+"/delete")();
+  }));
+  return entry;
+}
+
 function showRule(rule){
   editing=rule?.id??null;
   const f=$("ruleform");f.reset();$("ruletitle").textContent=rule?"Изменить правило":"Правило проброса";
@@ -44,32 +101,95 @@ function showRule(rule){
   for(const select of f.querySelectorAll("select"))selects.get(select)?.sync();
   openDlg("ruledlg");
 }
+async function showProfile(profile=null){
+  const saved=profile?await fetchJson("/api/profiles/"+profile.id+"/edit"):null;
+  if(!current.unlocked)return;
+  editingProfile=profile?.id??null;
+  const form=$("profileform");
+  form.reset();profileDrop.reset();
+  $("profiletitle").textContent=saved?"Редактировать VPN":"Добавить VPN";
+  $("profile-drop-title").textContent=saved?"Замени .ovpn или вставь через Ctrl+V":"Перенеси профиль или вставь через Ctrl+V";
+  $("profile-drop-help").textContent=saved?"Не выбирай файл, чтобы оставить текущий":"Файл .ovpn или текст профиля";
+  $("profile-login-help").textContent=saved?"Пустой пароль сохраняет прежний. Чтобы убрать сохранённые данные входа, очисти логин и пароль.":"Если профиль подключается без учётной записи, оставь оба поля пустыми.";
+  form.elements.password.placeholder=saved?.has_password?"Не меняется, если оставить пустым":"";
+  $("profile-edit-help").hidden=!saved;
+  $("profile-edit-help").textContent=saved?"При замене файла или логина введи пароль заново. Редактирование доступно, когда этот VPN отключён.":"";
+  if(saved){
+    form.elements.name.value=saved.name;
+    form.elements.username.value=saved.username;
+  }
+  openDlg("profiledlg");
+  (saved?form.elements.name:$("ovpn-drop")).focus();
+}
+let trafficStream=null, trafficProfile=null;
+const trafficNumber=new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1});
+function trafficBytes(value){
+  const units=["Б","КиБ","МиБ","ГиБ","ТиБ"];
+  let unit=0;
+  while(value>=1024&&unit<units.length-1){unit++;value/=1024}
+  return trafficNumber.format(value)+" "+units[unit];
+}
+function showTraffic(sample){
+  const points=sample?.history?.slice(-60)??[];
+  const peak=Math.max(64,...points.flat());
+  for(const [i,direction,arrow] of [[0,"rx","↓"],[1,"tx","↑"]]){
+    const line=points.map((pair,index)=>`${(120-(points.length-1-index)*120/59).toFixed(1)},${(26-22*pair[i]/peak).toFixed(1)}`).join(" ");
+    $("vpn-"+direction+"-line").setAttribute("points",line);
+    const bytes=sample?.[direction+"_bytes"];
+    const rate=points.at(-1)?.[i];
+    textContent($("vpn-"+direction),arrow+" "+(Number.isFinite(rate)?trafficBytes(rate)+"/с":"—"));
+    const label=i===0?"Принято: ":"Отправлено: ";
+    textContent($("vpn-"+direction+"-total"),label+(Number.isFinite(bytes)?trafficBytes(bytes):"—"));
+  }
+  const total=sample?.rx_bytes+sample?.tx_bytes;
+  textContent($("vpn-traffic-total"),"Всего: "+(Number.isFinite(total)?trafficBytes(total):"—"));
+}
+function syncTraffic(profile){
+  if(trafficProfile===profile)return;
+  trafficStream?.close();trafficStream=null;trafficProfile=profile;
+  $("vpn-traffic").hidden=!profile;
+  showTraffic(null);
+  if(!profile)return;
+  const incoming=new EventSource("/api/vpn/traffic/events");
+  trafficStream=incoming;
+  incoming.addEventListener("traffic",e=>{
+    if(trafficStream!==incoming)return;
+    try{
+      const sample=JSON.parse(e.data);
+      showTraffic(sample.active&&sample.profile===trafficProfile?sample:null);
+    }catch{showTraffic(null)}
+  });
+  incoming.onerror=()=>{if(trafficStream===incoming)showTraffic(null)};
+}
+
 function renderStatus(next){
     current=next;
+    $("app-version").hidden=!current.version||current.version==="dev";
+    $("app-version").textContent=current.version??"";
     $("locked").hidden=current.unlocked;$("workspace").hidden=!current.unlocked;$("lock").hidden=!current.unlocked;
     $("exportbtn").hidden=!current.unlocked;
     $("portsbtn").hidden=!current.unlocked;
     $("restorebtn").hidden=current.unlocked||current.initialized;
-    if(!current.unlocked){for(const d of document.querySelectorAll("dialog[open]"))if(d.id!=="restoredlg"||current.initialized)d.close();
+    if(!current.unlocked){syncTraffic(null);for(const key of Object.keys(rowLists)){$(key).replaceChildren();rowLists[key].clear()}
+      for(const d of document.querySelectorAll("dialog[open]"))if(d.id!=="restoredlg"||current.initialized)d.close();
       $("locktitle").textContent=current.initialized?"Разблокировать шлюз":"Создать хранилище";
       $("locktext").textContent=current.initialized?"Мастер-пароль нужен один раз после запуска или блокировки.":"Придумай мастер-пароль (от 12 символов). Он защищает профили и пароли VPN.";
       $("unlockbtn").textContent=current.initialized?"Разблокировать":"Создать";return;
     }
     const v=current.vpn, prof=current.profiles.find(p=>p.id===v.profile);
     $("vpnstatus").dataset.state=v.state;
-    $("vpnstatus").textContent=(prof?prof.name+" · ":"")+(messages[v.state]??v.state);
-    list("profiles",JSON.stringify([current.profiles,v]),()=>current.profiles.map(p=>{
-      const active=v.profile===p.id&&!["offline","error","unsupported","auth_failed"].includes(v.state);
-      const items=active?[button("Отключить",action("/api/vpn/disconnect"))]:[button("Подключить",action("/api/profiles/"+p.id+"/connect"))];
-      if(active&&v.state==="otp")items.push(button("Ввести код",async()=>openDlg("otpdlg")));
-      if(!active)items.push(button("Удалить",async()=>{if(confirm("Удалить профиль?"))await action("/api/profiles/"+p.id+"/delete")()}));
-      return row(p.name,active?messages[v.state]:"OpenVPN",items);
-    }),"Пока нет VPN. Прямые правила можно настроить и без него.");
-    list("rules",JSON.stringify([current.rules,current.profiles,current.port_bindings,v]),()=>current.rules.map(r=>{
-      const route=r.route==="direct"?"напрямую":current.profiles.find(p=>p.id===r.route)?.name??"VPN";
-      const status=!current.ports.includes(r.port)?"порт не опубликован":!r.enabled?"выключено":r.route==="direct"||v.profile===r.route&&v.state==="online"?"включено":"ждёт VPN";
-      return row(r.label,(r.protocol??"tcp").toUpperCase()+" · "+(current.port_bindings?.[r.port]??"127.0.0.1")+":"+r.port+" → "+r.target+":"+r.target_port+" · "+route+" · "+status,[button("Изменить",async()=>showRule(r)),button("Удалить",async()=>{if(confirm("Удалить правило?"))await action("/api/rules/"+r.id+"/delete")()})]);
-    }),"Добавь правило. Например, локальный 13389 → Windows-ВМ:3389.");
+    const headline=(prof?prof.name+" · ":"")+(messages[v.state]??v.state);
+    textContent($("vpn-status-label"),headline);$("vpn-status-label").title=headline;
+    syncTraffic(v.state==="online"?v.profile:null);
+    syncRows("profiles",current.profiles,makeProfileRow,(entry,p)=>updateProfileRow(entry,p,v),"Пока нет VPN. Прямые правила можно настроить и без него.");
+    syncRows("rules",current.rules,makeRuleRow,(entry,r)=>{
+      entry.rule=r;
+      const route=r.route==="direct"?"Напрямую":current.profiles.find(p=>p.id===r.route)?.name??"VPN";
+      const status=!current.ports.includes(r.port)?"Порт не опубликован":!r.enabled?"Выключено":r.route==="direct"||v.profile===r.route&&v.state==="online"?"Включено":"Ждёт VPN";
+      const target=(r.protocol??"tcp").toUpperCase()+" · "+(current.port_bindings?.[r.port]??"127.0.0.1")+":"+r.port+" → "+r.target+":"+r.target_port+" · "+route;
+      textContent(entry.title,r.label);textContent(entry.subtitle,target);entry.subtitle.title=target;textContent(entry.status,status);
+    },"Список правил пуст. Например, проброс 13389 → Windows-ПК:3389.");
+
     if(v.state==="otp"&&renderStatus.previous!==v.state&&!$("profiledlg").open&&!$("ruledlg").open){$("otpform").reset();openDlg("otpdlg")}
     if(v.state!=="otp"&&$("otpdlg").open)$("otpdlg").close();
     renderStatus.previous=v.state;
@@ -91,14 +211,17 @@ function connectEvents(){
 function submit(id,fn){const f=$(id);f.onsubmit=e=>{e.preventDefault();const b=f.querySelector(".primary");b.disabled=true;guard(()=>fn(f),f).finally(()=>b.disabled=false)}}
 submit("unlock",async f=>{await fetchJson("/api/unlock",{password:f.elements.password.value,create:!current.initialized});f.reset();connectEvents()});
 submit("profileform",async f=>{
-  const config=profileDrop.value;
-  if(!config||new TextEncoder().encode(config).length>196608)throw Error("Вставь профиль или выбери .ovpn до 192 КБ");
-  await fetchJson("/api/profiles",{name:f.elements.name.value.trim(),username:f.elements.username.value,password:f.elements.password.value,config});
+  const config=profileDrop.value, e=f.elements;
+  if((!editingProfile&&!config)||(config&&new TextEncoder().encode(config).length>196608))throw Error("Вставь профиль или выбери .ovpn до 192 КБ");
+  const data={name:e.name.value.trim(),username:e.username.value};
+  if(config)data.config=config;
+  if(e.password.value)data.password=e.password.value;
+  await fetchJson(editingProfile?"/api/profiles/"+editingProfile+"/edit":"/api/profiles",data);
   profileDrop.reset();$("profiledlg").close();
 });
 submit("ruleform",async f=>{const e=f.elements;if(!e.port.value)throw Error("Выбери опубликованный локальный порт");await fetchJson("/api/rules"+(editing?"/"+editing:""),{label:e.label.value.trim(),route:e.route.value,protocol:e.protocol.value,port:Number(e.port.value),target:e.target.value.trim(),target_port:Number(e.target_port.value),enabled:e.enabled.checked});$("ruledlg").close()});
 submit("otpform",async f=>{const code=otpInputs.map(x=>x.value).join("");f.reset();await fetchJson("/api/vpn/otp",{code});$("otpdlg").close()});
-$("lock").onclick=()=>guard(action("/api/lock"));$("addprofile").onclick=()=>{$("profileform").reset();profileDrop.reset();openDlg("profiledlg");$("ovpn-drop").focus()};$("addrule").onclick=()=>showRule(null);
+$("lock").onclick=()=>guard(action("/api/lock"));$("addprofile").onclick=()=>guard(()=>showProfile());$("addrule").onclick=()=>showRule(null);
 for(const b of document.querySelectorAll(".close"))b.onclick=()=>{const d=b.closest("dialog");d.querySelector("form").reset();d.close()};
 for(const d of document.querySelectorAll("dialog"))d.addEventListener("close",()=>d.querySelector("form").reset());
 function setupDrop(key,dialog,extension,maxBytes,acceptText=false){
@@ -377,6 +500,7 @@ function invalidatePortCommand(){
   portDraftRevision++;
   portSaveConfirmed=false;
   $("port-command-block").hidden=true;
+  $("port-save-note").hidden=true;
   $("portable-details").open=false;
 }
 function renderPortInfo(){
@@ -385,17 +509,18 @@ function renderPortInfo(){
   const p=current.ports??[], desired=current.desired_ports??p;
   const desiredKey=portSettingsKey(desired,current.desired_bindings);
   const pending=portSettingsKey(p,current.port_bindings)!==desiredKey;
-  $("port-command-block").hidden=!portSaveConfirmed||!!current.port_settings_error||
-    desiredKey!==portSettingsKey(draftPorts,draftBindings);
-  $("port-apply-command").hidden=!!current.standalone;
-  $("portable-panel").hidden=!current.standalone_apply;
-  $("portable-command").textContent=current.standalone_apply??"";
-  $("portable-status").textContent=pending?"Ожидает применения":"По сохранённым настройкам";
+  const saved=portSaveConfirmed&&!current.port_settings_error&&
+    desiredKey===portSettingsKey(draftPorts,draftBindings);
+  const command=current.standalone_apply??current.compose_apply;
+  $("port-command-block").hidden=!saved||!command;
+  $("port-save-note").hidden=!saved||!!command;
+  $("port-save-note").textContent="Список сохранён. Безопасная команда для этого экземпляра недоступна. Примени порты тем же способом, которым он был запущен.";
+  $("portable-panel").hidden=!command;
+  textContent($("portable-command"),command??"");
+  $("portable-status").textContent=pending?"Ожидает применения":"По текущим настройкам";
   $("port-command-hint").textContent=current.standalone
-    ?"Вставь команду в PowerShell из любой папки."
-    :"В каталоге проекта выполни:";
-  $("port-apply-command").textContent=current.ports_configured
-    ?"docker compose up -d --no-build":"docker compose -f compose.yaml -f .runtime/ports.compose.yaml up -d --no-build";
+    ?"PowerShell: команда проверит экземпляр "+(current.port_instance??"")+" перед изменениями."
+    :"В PowerShell из папки проекта. Команда сначала сверит текущий экземпляр.";
   $("port-info").textContent="Опубликовано сейчас: "+(p.join(", ")||"нет")+
     (pending?". Новый список сохранён и ждёт пересоздания.":".")+
     (current.port_settings_error?" Файл настроек портов не читается.":"");
@@ -420,7 +545,7 @@ function renderDraft(){
 }
 function addPort(){
   const input=$("port-entry"), port=Number(input.value), addr=$("port-bind").value.trim();
-  if(!Number.isInteger(port)||port<1024||port>65535||[8080,18480].includes(port))throw Error("Укажи порт 1024–65535, кроме 8080 и 18480");
+  if(!Number.isInteger(port)||port<1024||port>65535||[8080,18480,current.admin_port].includes(port))throw Error("Укажи порт 1024–65535, кроме 8080 и 18480");
   const octets=addr.split(".");
   if(octets.length!==4||octets.some(x=>! /^(0|[1-9][0-9]{0,2})$/.test(x)||Number(x)>255))throw Error("Укажи IPv4: например, 127.0.0.1 или IPv4 интерфейса Windows. CIDR не поддерживается");
   if(addr!=="0.0.0.0"&&addr!=="127.0.0.1"&&(Number(octets[0])===127||Number(octets[0])>=224))throw Error("Этот IPv4 нельзя использовать для привязки");
@@ -440,8 +565,9 @@ $("portable-details").addEventListener("toggle",e=>{
   e.currentTarget.querySelector("summary").textContent=e.currentTarget.open?"Свернуть команду":"Показать команду";
 });
 $("copy-port-command").onclick=()=>guard(async()=>{
-  if($("port-command-block").hidden||!current.standalone_apply)return;
-  await navigator.clipboard.writeText(current.standalone_apply);
+  const command=current.standalone_apply??current.compose_apply;
+  if($("port-command-block").hidden||!command)return;
+  await navigator.clipboard.writeText(command);
   const button=$("copy-port-command");
   button.textContent="Скопировано";
   setTimeout(()=>{button.textContent="Копировать"},1800);

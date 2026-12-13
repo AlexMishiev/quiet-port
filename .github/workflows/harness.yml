@@ -16,6 +16,7 @@ jobs:
           test -c /dev/net/tun
       - run: docker compose config --quiet
       - run: docker compose build gateway
+      - run: docker compose -f harness/compose.yaml build fixture
       - run: docker compose -f harness/compose.yaml up --abort-on-container-exit --exit-code-from check
       - if: always()
         run: docker compose -f harness/compose.yaml down
@@ -32,13 +33,14 @@ jobs:
       - name: Build and save the linux/amd64 image
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker build --platform linux/amd64 \
+          docker build --platform linux/amd64 --build-arg "QUIET_PORT_VERSION=$GITHUB_REF_NAME" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t "$image:$GITHUB_REF_NAME" -t "$image:stable" .
+            -t "$image:$GITHUB_REF_NAME" .
           mkdir -p release
-          docker save "$image:$GITHUB_REF_NAME" "$image:stable" | gzip -n > release/quiet-port-linux-amd64.tar.gz
+          docker save "$image:$GITHUB_REF_NAME" | gzip -n > release/quiet-port-linux-amd64.tar.gz
           (cd release && sha256sum quiet-port-linux-amd64.tar.gz > quiet-port-linux-amd64.tar.gz.sha256)
       - name: Save the image as a build artifact
         uses: actions/upload-artifact@v4
@@ -57,7 +59,6 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           docker push "$image:$GITHUB_REF_NAME"
-          docker push "$image:stable"
       - name: Publish image archive and checksum to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -70,8 +71,15 @@ jobs:
           else
             notes="$notes Публикация в GHCR не подтверждена; используйте архив из этого релиза."
           fi
+          notes_file="$RUNNER_TEMP/quiet-port-notes.md"
+          awk -v version="${GITHUB_REF_NAME#v}" '
+            /^## / { if (found) exit; if ($0 == "## " version) { found=1; next } }
+            found { print }
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md > "$notes_file"
+          printf '\n%s\n' "$notes" >> "$notes_file"
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Тихий порт $GITHUB_REF_NAME" --notes "$notes" \
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Тихий порт $GITHUB_REF_NAME" --notes-file "$notes_file" \
               release/quiet-port-linux-amd64.tar.gz release/quiet-port-linux-amd64.tar.gz.sha256
           fi
           for asset in quiet-port-linux-amd64.tar.gz quiet-port-linux-amd64.tar.gz.sha256; do

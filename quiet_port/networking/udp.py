@@ -90,7 +90,7 @@ class DatagramRelay(asyncio.DatagramProtocol):
             sock.connect((self.rule["target"], self.rule["target_port"]))
             await self.loop.create_datagram_endpoint(lambda: flow, sock=sock)
             sock = None
-        except OSError:
+        except (OSError, TimeoutError):
             self.drop(flow.address, flow)
         finally:
             if sock is not None:

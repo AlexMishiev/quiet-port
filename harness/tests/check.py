@@ -2,7 +2,9 @@ import asyncio
 import base64
 import http.client
 import json
+import os
 import socket
+import shutil
 import time
 from urllib.request import urlopen
 import sys
@@ -10,6 +12,16 @@ from pathlib import Path
 
 sys.path.insert(0,"/app")
 from quiet_port.networking.vpn import OpenVPN, normalize
+
+# A single receive timeout for both engines; never replace the configured interval.
+keepalive_profile = normalize("client\nremote 192.0.2.1 1194\n<ca>\nfixture\n</ca>\nkeepalive 10 40\nping-restart 45\nping-exit 61")
+assert '"ping" "10"' in keepalive_profile
+assert "ping-restart 120" in keepalive_profile
+assert 'pull-filter ignore "ping-restart "' in keepalive_profile
+assert 'pull-filter ignore "ping-exit "' in keepalive_profile
+assert '"ping-restart" "45"' not in keepalive_profile and '"ping-exit" "61"' not in keepalive_profile
+print("PASS: common 120-second VPN receive timeout preserves the send interval")
+
 from quiet_port.api.schemas import validate_backup
 from quiet_port.deployment.ports import render
 from quiet_port.deployment.standalone import layout, parse_bindings, powershell_command
@@ -19,9 +31,29 @@ service = portable["services"]["gateway"]
 assert service["ports"] == ["127.0.0.1:18480:8080/tcp", "127.0.0.1:13389:13389/tcp",
                              "127.0.0.1:13389:13389/udp", "192.0.2.10:14543:14543/tcp", "192.0.2.10:14543:14543/udp"]
 assert service["volumes"] == ["vault:/data"] and "build" not in service
-command = powershell_command([14543, 13389], {"14543": "192.0.2.10"})
-assert "'13389=127.0.0.1'\n    '14543=192.0.2.10'" in command
-assert '"services"' not in command and "@quietPortBindings |" in command
+container_id = "a1b2c3d4e5f6"
+command = powershell_command([14543, 13389], {"14543": "192.0.2.10"}, container_id=container_id)
+assert [line.strip() for line in command.splitlines() if line.strip().startswith(("'13389=", "'14543="))] == ["'13389=127.0.0.1'", "'14543=192.0.2.10'"]
+assert '"services"' not in command and "@quietPortBindings" in command
+assert "docker inspect --type container" in command and container_id in command
+assert command.index("docker ps -q") < command.index("ps -q gateway") < command.index("up -d")
+isolated = layout([14543], instance="quiet-port-demo", admin_port=18486, image="quiet-port:compat-preview")
+assert isolated["name"] == isolated["services"]["gateway"]["container_name"] == "quiet-port-demo"
+assert isolated["services"]["gateway"]["image"] == "quiet-port:compat-preview"
+assert isolated["volumes"]["vault"]["name"] == "quiet-port-demo-data"
+assert isolated["services"]["gateway"]["ports"][0] == "127.0.0.1:18486:8080/tcp"
+isolated_command = powershell_command([14543], container_id=container_id,
+                                      instance="quiet-port-demo", admin_port=18486)
+assert "--instance 'quiet-port-demo' --admin-port 18486" in isolated_command
+assert "quiet-port-standalone" not in isolated_command
+for options in ({"instance":"other'; exit"}, {"admin_port":14543}, {"container_id":"other; exit"}):
+    try:
+        powershell_command([14543], **{"container_id":container_id, **options})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Unsafe deployment identity accepted")
+print("PASS: apply commands validate instance IDs, names, storage and admin ports")
 assert layout(*parse_bindings(["13389=127.0.0.1", "14543=192.0.2.10"])) == portable
 for args in (["13389=127.0.0.1"] * 2, ["x=127.0.0.1"], ["14543=10.0.0.0/8"]):
     try:
@@ -32,7 +64,7 @@ for args in (["13389=127.0.0.1"] * 2, ["x=127.0.0.1"], ["14543=10.0.0.0/8"]):
         raise AssertionError("Invalid CLI binding accepted")
 for invalid in ("192.0.2.0/24", "127.0.0.1' | command"):
     try:
-        powershell_command([14543], {"14543": invalid})
+        powershell_command([14543], {"14543": invalid}, container_id=container_id)
     except ValueError:
         pass
     else:
@@ -80,19 +112,20 @@ async def simulated_challenge():
     vpn=OpenVPN()
     sent=[]
     async def record(*lines): sent.extend(lines)
-    vpn.send=record
-    p={"username":"fixture-user","password":"fixture-password"}
-    await vpn.line(">PASSWORD:Need 'Auth' username/password",p)
-    assert sent[-1]=='password "Auth" "fixture-password"'
-    u=base64.b64encode(b"fixture-user").decode()
-    await vpn.line(f">PASSWORD:Verification Failed: 'Auth' ['CRV1:R,E:session-value:{u}:code?']",p)
-    assert vpn.state=="otp"
+    vpn.core_send=record
+    vpn.state, vpn.challenge = "otp", True
     await vpn.otp("123456")
-    assert sent[-1]=='password "Auth" "CRV1::session-value::123456"'
+    assert sent == ["123456"]
     assert vpn.challenge is None
+    try:
+        await vpn.otp("123456")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("An old OTP prompt accepted a replay")
 
 asyncio.run(simulated_challenge())
-print("PASS: ordinary and dynamic challenge management transcripts")
+print("PASS: OpenVPN 3 OTP dispatch and replay prevention")
 host="127.0.0.1:18480"
 cookie=None
 
@@ -135,15 +168,48 @@ def api(path,data, expected=200):
     assert status==expected,(path,status,value)
     return value
 
+assert not shutil.which("openvpn"), "OpenVPN 2 unexpectedly installed in the app image"
 wait(lambda:request("/health")[0]==200,"gateway unavailable")
 assert "Локальный шлюз" in request("/")[1].decode()
 assert request("/api/profiles",{},False)[0]==403
-assert request("/api/status")[1]=={"initialized":False,"unlocked":False}
+assert request("/api/status")[1]=={"initialized":False,"unlocked":False,"version":os.getenv("QUIET_PORT_VERSION","dev")}
 api("/api/unlock",{"password":"fixture-master-2026","create":True})
 assert request("/api/status")[1]["project_dir"]==r"C:\Test Projects\Quiet Port"
 ip=socket.gethostbyname("fixture")
+for mode in ("no-cn-password", "no-cn-mfa", "no-cn-bad-ca"):
+    config=wait(lambda:urlopen("http://fixture:9090/profile/"+mode,timeout=2).read().decode(),"fixture unavailable")
+    profile=dict(name=mode,config=config)
+    if mode!="no-cn-bad-ca":
+        profile.update(username="fixture-user",password="fixture-password")
+    test_id=api("/api/profiles",profile)["id"]
+    api("/api/profiles/"+test_id+"/connect",{})
+    if mode=="no-cn-bad-ca":
+        wait(lambda:state("certificate_error"),"Untrusted CA did not fail closed")
+    else:
+        if mode=="no-cn-mfa":
+            wait(lambda:state("otp"),"OpenVPN 3 did not request the six-digit code")
+            api("/api/vpn/otp",{"code":"123456"})
+        wait(lambda:state("online"),"OpenVPN 3 authentication did not bring up the tunnel")
+        if mode=="no-cn-password":
+            urlopen("http://fixture:9090/pause-no-cn-password",timeout=3).close()
+            try:
+                # The server pushes 8 seconds. A frozen TCP peer cannot refresh it.
+                until = time.monotonic() + 12
+                while time.monotonic() < until:
+                    assert state("online"), "Server's 8-second timeout replaced the local policy"
+                    time.sleep(.25)
+            finally:
+                urlopen("http://fixture:9090/resume-no-cn-password",timeout=3).close()
+            print("PASS: OpenVPN 3 kept the tunnel online despite a shorter pushed timeout")
+            urlopen("http://fixture:9090/restart-no-cn-password",timeout=3).close()
+            wait(lambda:state("connecting"),"Forced TCP restart did not enter reconnect")
+            wait(lambda:state("online"),"OpenVPN 3 did not fetch credentials again after reconnect",seconds=30)
+            print("PASS: OpenVPN 3 reconnects after the server drops TCP with auth-nocache enabled")
+    api("/api/vpn/disconnect",{})
+    api("/api/profiles/"+test_id+"/delete",{})
+print("PASS: OpenVPN 3 CN-less certificate with password, TCP + 2FA, and untrusted CA rejection")
 vpn_ids=[]
-for mode in ("plain","mfa","cert"):
+for mode in ("plain","mfa","cert","no-cn"):
     profile=wait(lambda:urlopen("http://fixture:9090/profile/"+mode,timeout=2).read().decode(),"fixture unavailable")
     assert all(x in normalize(profile) for x in ("server-poll-timeout","dev-type","push-peer-info"))
     for bad in ("dev-type tap","up /bin/false"):
@@ -153,11 +219,29 @@ for mode in ("plain","mfa","cert"):
         else:raise AssertionError("unsafe profile accepted")
     candidate=dict(name=mode,config=profile)
     api("/api/profiles",{**candidate,"username":"fixture-user"},400)
-    if mode!="cert":
+    if mode in ("plain","mfa"):
         api("/api/profiles",candidate,400)
         candidate.update(username="fixture-user",password="fixture-password")
+        if mode == "plain":
+            bad_name = api("/api/profiles",{**candidate,"config":profile.replace(
+                "verify-x509-name quiet-port-fixture name","verify-x509-name wrong-name name")})["id"]
+            api("/api/profiles/"+bad_name+"/connect",{})
+            wait(lambda:state("certificate_error"),"OpenVPN 3 did not reject an unexpected server name")
+            api("/api/profiles/"+bad_name+"/delete",{})
     else:
         assert "\nauth-user-pass\n" not in normalize(profile)
+    if mode=="no-cn":
+        assert '"lport"' not in normalize(profile)
+        assert "lport 54321" in normalize(profile.replace("nobind\n","").replace("lport 0","lport 54321"))
+        for invalid in ("lport 65536","lport 1194","lport 0\nlport 1"):
+            try:normalize(profile.replace("lport 0",invalid))
+            except ValueError:pass
+            else:raise AssertionError("Invalid or conflicting lport accepted")
+        api("/api/profiles",{**candidate,"certificate_sha256":"invalid\nup /bin/false"},422)
+        mismatch=api("/api/profiles",{**candidate,"certificate_sha256":"00:"*31+"00"})["id"]
+        api("/api/profiles/"+mismatch+"/connect",{})
+        wait(lambda:state("certificate_error"),"Unapproved certificate did not fail closed")
+        api("/api/profiles/"+mismatch+"/delete",{})
     api("/api/profiles",{**candidate,"username":"fixture-user\nmanagement 0.0.0.0 3333"},422)
     api("/api/profiles",{**candidate,"config":profile+"\nup /bin/false\n"},400)
     api("/api/profiles",{**candidate,"script_security":3},422)
@@ -166,6 +250,9 @@ assert b"fixture-password" not in json.dumps(request("/api/status")[1]).encode()
 direct={"label":"HTTP direct","port":13380,"target":ip,"target_port":9090,"route":"direct","enabled":True}
 api("/api/rules",{**direct,"target_port":"9090"},422)
 api("/api/rules",{**direct,"target":"127.0.0.1"},422)
+api("/api/rules",{**direct,"target":"git.example.test"},422)
+api("/api/rules",{**direct,"target":"https://git.example.test/path"},422)
+api("/api/rules",{**direct,"target":"git.example.test;echo"},422)
 api("/api/rules",{**direct,"route":"direct; exec"},422)
 api("/api/rules",{**direct,"label":"bad\nlabel"},422)
 api("/api/rules",direct)
@@ -243,6 +330,13 @@ for i,key in enumerate(vpn_ids):
         wait(lambda:state("otp"),"static challenge not presented")
         api("/api/vpn/otp",{"code":"123456"})
     wait(lambda:state("online"),"VPN did not come up")
+    if i==0:
+        endpoint="/api/profiles/"+key+"/edit"
+        assert request(endpoint)[0]==409
+        api(endpoint,{"name":"blocked while active","username":"fixture-user"},409)
+        active=request("/api/status")[1]
+        assert active["vpn"]=={"profile":key,"state":"online"}
+        assert any(p["id"]==key and p["name"]=="plain" for p in active["profiles"])
     assert urlopen(f"http://gateway:{port}/",timeout=5).read().decode()==f"fixture via 10.212.{240+i}.1"
     udp_check(port,b"through tunnel")
     if i:
@@ -251,21 +345,36 @@ for i,key in enumerate(vpn_ids):
         except (OSError,http.client.HTTPException):pass
         else:raise AssertionError("rule crossed profiles")
     api("/api/vpn/disconnect",{})
+    if i==0:
+        status, metadata=request(endpoint)
+        assert status==200 and metadata=={"name":"plain","username":"fixture-user","has_password":True}
+        api(endpoint,{"name":"plain","username":"new-fixture-user"},400)
+        api(endpoint,{"name":"plain","username":"fixture-user","config":"client"},400)
+        api(endpoint,{"name":"plain","username":"fixture-user","password":"line\nbreak"},422)
+        assert request(endpoint,{"name":"not saved","username":"fixture-user"},False)[0]==403
+        assert api(endpoint,{"name":"plain edited","username":"fixture-user"})["id"]==key
+        after=request("/api/status")[1]
+        assert any(p["id"]==key and p["name"]=="plain edited" for p in after["profiles"])
+        assert any(r["route"]==key and r["port"]==port for r in after["rules"])
+        api(endpoint,{"name":"plain","username":"fixture-user"})
+        print("PASS: editing blocked while active; disconnected profile keeps rules and hides credentials")
+
     udp_check(port,b"after VPN",receive=False)
     udp_check(13380,b"direct survives")
     try:urlopen(f"http://gateway:{port}/",timeout=3).read()
     except (OSError,http.client.HTTPException):pass
     else:raise AssertionError("VPN rule did not fail closed")
-    print("PASS: real OpenVPN with "+("user/password only","six-digit challenge","client certificate only")[i]+", tunneled TCP/UDP and disconnect")
+    print("PASS: real OpenVPN with "+("user/password only","six-digit challenge","client certificate only","CN-less certificate via OpenVPN 3 without a pin")[i]+", tunneled TCP/UDP and disconnect")
 
 api("/api/lock",{})
+assert request("/api/profiles/"+vpn_ids[0]+"/edit")[0]==401
 assert request("/api/status")[1]["unlocked"] is False
 try:urlopen("http://gateway:13380/",timeout=2).read()
 except (OSError,http.client.HTTPException):pass
 else:raise AssertionError("locked gateway left a direct port open")
 time.sleep(2.1)
 api("/api/unlock",{"password":"fixture-master-2026"})
-assert len(request("/api/status")[1]["profiles"])==3
+assert len(request("/api/status")[1]["profiles"])==4
 assert urlopen("http://gateway:13380/",timeout=4).read()
 print("PASS: lock closes listeners; encrypted state restores on unlock")
 
@@ -290,9 +399,9 @@ time.sleep(2.1)
 assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==200
 new=request("/api/status",service="restored")[1]
 assert new["project_dir"] is None
-assert {p["name"] for p in new["profiles"]}=={"plain","mfa","cert"}
-assert len(new["rules"])==8 and new["vpn"]["state"]=="offline"
-assert sum(x["protocol"]=="udp" for x in new["rules"])==4
+assert {p["name"] for p in new["profiles"]}=={"plain","mfa","cert","no-cn"}
+assert len(new["rules"])==10 and new["vpn"]["state"]=="offline"
+assert sum(x["protocol"]=="udp" for x in new["rules"])==5
 udp_check(13380,b"restored UDP","restored")
 assert request("/api/import",{"password":"fixture-master-2026","archive":payload},service="restored")[0]==409
 assert urlopen("http://restored:13380/",timeout=4).read()

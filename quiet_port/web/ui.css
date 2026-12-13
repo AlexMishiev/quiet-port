@@ -69,10 +69,11 @@ textarea:focus-visible{outline:0.125rem solid #155eeb;outline-offset:0.125rem}
 
 .status[data-state="online"]{background:#dcf7e8;border:0.0625rem solid #9bd7b1;color:#16643b}
 .status[data-state="otp"],.status[data-state="auth_failed"],.status[data-state="unsupported"]{background:#fff0c8;border:0.0625rem solid #e4bb63;color:#71480c}
-.status[data-state="error"]{background:#fce3df;border:0.0625rem solid #eab0a7;color:#812e23}
+.status[data-state="error"],.status[data-state="certificate_error"]{background:#fce3df;border:0.0625rem solid #eab0a7;color:#812e23}
 .list .row{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;padding:0.625rem 0.6875rem}
 .list .row .actions{flex-wrap:nowrap;align-items:center}
 .list .row small{white-space:normal;overflow-wrap:anywhere}
+.app-version{display:inline-block;vertical-align:middle;margin-left:.4em;padding:.1em .55em;border:1px solid #aec6e5;border-radius:2rem;color:#345c92;background:#f4f9ff;font:600 .64rem/1.4 ui-monospace,Consolas,monospace;letter-spacing:.02em}
 .help-copy{padding:0.5rem 0.25rem 0.1875rem}
 .help-media{position:relative;display:block;width:100%;padding:0;overflow:hidden;border:0.0625rem solid #b9cce8;border-radius:0.625rem;background:#dbe9ff;cursor:zoom-in}
 .help-media:hover,.help-media:focus-visible{border-color:#4d83db;box-shadow:0 0 0 0.1875rem #6699e74d}
@@ -117,3 +118,37 @@ textarea:focus-visible{outline:0.125rem solid #155eeb;outline-offset:0.125rem}
 .public-warning{border-radius:0.6875rem;padding:0.5rem 0.625rem;background:#fff1d5;color:#72490e;border:0.0625rem solid #eed093}
 .public-warning p{font-size:.81rem;margin:0 0 0.375rem}
 .port-chip button:first-child{font-weight:650}.port-chip button:last-child{opacity:.76}
+
+/* Status updates keep scroll containers, focused controls and row heights stable. */
+#profiles,#rules{overflow-anchor:none}
+#vpnstatus{position:relative;border:0.0625rem solid transparent;white-space:nowrap;overflow:visible}
+#vpnstatus[data-state="online"]{border-color:#9bd7b1}
+#vpnstatus[data-state="otp"],#vpnstatus[data-state="auth_failed"],#vpnstatus[data-state="unsupported"]{border-color:#e4bb63}
+#vpnstatus[data-state="error"],#vpnstatus[data-state="certificate_error"]{border-color:#eab0a7}
+#profiles .row-info small,#rules .row-info small,#rules .rule-state{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#rules .rule-state{display:block;margin-top:.16rem;color:var(--muted);font-size:.77rem}
+#profiles .profile-actions{display:flex;flex-wrap:nowrap;justify-content:flex-end;inline-size:16.775rem;max-width:100%}
+#profiles .profile-actions button{min-width:0;padding-inline:.24rem}
+#profiles .profile-actions button:nth-child(1){flex:0 1 6.05rem}
+#profiles .profile-actions button:nth-child(2){flex:0 1 4.75rem}
+#profiles .profile-actions button:nth-child(3){flex:0 1 5.35rem}
+@media(max-width:640px){
+  #profiles .row{grid-template-columns:minmax(0,1fr)}
+  #profiles .profile-actions{inline-size:100%;justify-content:flex-end}
+}
+
+/* Keep the status headline stable while the two VPN counters update. */
+#vpnstatus{display:flex;align-items:center;justify-content:space-between;gap:.45rem;min-height:2.75rem;padding-block:.125rem}
+#vpn-status-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.vpn-traffic{position:relative;display:flex;align-items:center;gap:.4rem;min-width:0;flex:0 1 13rem}
+.vpn-traffic[hidden]{display:none}
+.vpn-traffic-graph{display:block;width:100%;height:2.375rem;min-width:1.35rem;border-radius:.28rem;background:#effdf4aa}
+.vpn-traffic-grid{stroke:#7bad922e;fill:none;stroke-width:1;vector-effect:non-scaling-stroke}
+.vpn-traffic-graph polyline{fill:none;stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.vpn-rx{color:#1c5994;stroke:#317aba}
+.vpn-tx{color:#14624a;stroke:#2f9c70}
+.vpn-traffic-totals{display:grid;min-width:10ch;white-space:nowrap;line-height:1.1;font-size:.64rem;font-variant-numeric:tabular-nums;font-weight:650}
+
+.vpn-traffic-tip{position:absolute;right:0;top:100%;z-index:5;display:grid;gap:.22rem;min-width:max-content;padding:.5rem .65rem;border-radius:.55rem;background:#f7fffa;border:1px solid #bedcca;box-shadow:0 .4rem 1.1rem #174b3428;color:#174b34;font-size:.69rem;line-height:1.25;visibility:hidden;pointer-events:none}
+.vpn-traffic-tip span:last-child{border-top:1px solid #dbebe1;padding-top:.22rem;font-weight:650}
+.vpn-traffic:hover .vpn-traffic-tip,.vpn-traffic:focus-visible .vpn-traffic-tip{visibility:visible}

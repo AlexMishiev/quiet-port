@@ -28,6 +28,11 @@ services:
       - /test-data:mode=0700,size=8m
   fixture:
     <<: *common
+    image: quiet-port:fixture
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: fixture
     command: [python, /harness/fixtures/openvpn_lab.py]
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
